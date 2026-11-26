@@ -1194,6 +1194,30 @@ def _default_request(subscription_connection):
     )
 
 
+def test_an_explicit_cli_path_drives_the_login_probe_and_the_sdk_launch(
+    monkeypatch, subscription_connection, tmp_path
+):
+    binary = tmp_path / "claude.exe"
+    binary.touch()
+    probed = []
+
+    def auth_status(path, env):
+        probed.append(path)
+        return dict(_LOGGED_IN)
+
+    adapter, _ = _preflight_adapter(monkeypatch, auth_status=auth_status)
+    request = replace(
+        _default_request(subscription_connection),
+        messages=(Message(Role.USER, "hi"),),
+        options={"cli_path": binary},
+    )
+    receipt = adapter.identity_preflight(request)
+    assert receipt.ok
+    assert probed == [str(binary)]
+    assert any(note.startswith(f"claude binary: {binary} (") for note in receipt.notes)
+    assert launch_options(monkeypatch, request)["cli_path"] == probed[0]
+
+
 def _poison_credential_file(root) -> Path:
     """What Claude Code keeps under a config directory, unreadable on purpose:
     not JSON, and holding a token-shaped string that must turn up nowhere."""

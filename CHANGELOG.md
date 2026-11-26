@@ -7,6 +7,8 @@ work landed.
 
 ### Changed
 
+- `anthropic-sdk` checks the executable selected by `options={"cli_path": ...}`
+  for login and version, and uses that version for cache TTL checks (2026-11-26).
 - **`Bridge.models` shows the latest version of each series by default**
   (2026-11-18). `versions="all"` returns the whole list, as the call did before.
   The bench playground picker follows, with `?versions=all` for everything. A

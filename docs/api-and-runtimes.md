@@ -2150,8 +2150,10 @@ exists to refuse.
 ### 3.1 Anthropic (`anthropic-sdk`)
 
 **Install and auth.** `pip install modelpass[anthropic]` brings `claude-agent-sdk`;
-the native CLI comes from `npm install -g @anthropic-ai/claude-code` and you log
-in with `claude /login`, which lands a credential in
+the SDK normally supplies the Claude Code executable. A caller can select its own
+executable with `options={"cli_path": "/absolute/path/to/claude"}`. The login
+and version checks use that executable and the connection's configured login
+directory. Sign in with `claude /login`, which lands a credential in
 `~/.claude/.credentials.json` (macOS: Keychain). modelpass never opens that store,
 on any platform — not the file, not the Keychain — and so never reads, copies,
 replays or transmits what is in it: it launches the runtime and the runtime

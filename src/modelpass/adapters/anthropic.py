@@ -390,7 +390,9 @@ def _with_runnable_cli(sdk: Any, options_kwargs: Mapping[str, Any]) -> dict[str,
     """Launch options that name the binary modelpass itself resolved and
     checked, so the runtime the preflight verified is the one that runs."""
     kwargs = dict(options_kwargs)
-    if "cli_path" not in kwargs:
+    if kwargs.get("cli_path") is not None:
+        kwargs["cli_path"] = _runnable_on_windows(str(kwargs["cli_path"]))
+    else:
         path, _ = AnthropicAdapter._cli_status(sdk)
         if path is not None:
             kwargs["cli_path"] = path
@@ -2326,6 +2328,14 @@ class AnthropicAdapter(Adapter):
             self._version_cache[binary] = self._claude_version(binary, env)
         return self._version_cache[binary]
 
+    def _request_cli(
+        self, sdk: Any, request: RunRequest | SessionRequest
+    ) -> tuple[str | None, str | None]:
+        override = request.options.get("cli_path")
+        if override is not None:
+            return _runnable_on_windows(str(override)), None
+        return self._cli_status(sdk)
+
     def _cached_auth_status(
         self, binary: str, env: Mapping[str, str]
     ) -> Mapping[str, Any] | None:
@@ -2377,7 +2387,7 @@ class AnthropicAdapter(Adapter):
         super().invalidate_identity_cache()
         self._identity_cache.clear()
 
-    def _ttl_env(self, sdk: Any, plan: PreflightPlan) -> dict[str, str]:
+    def _ttl_env(self, sdk: Any, request: SessionRequest) -> dict[str, str]:
         """Pin the session prefix's cache TTL, but only where the CLI reads it.
 
         D17 asks modelpass to set the TTL rather than inherit it, because the
@@ -2387,10 +2397,10 @@ class AnthropicAdapter(Adapter):
         at all, and setting it anyway would leave modelpass reporting a pin the
         runtime never applied.
         """
-        binary, _ = self._cli_status(sdk)
+        binary, _ = self._request_cli(sdk, request)
         if binary is None:
             return {}
-        if not supports_prompt_cache_ttl(self._cli_version(binary, plan.env)):
+        if not supports_prompt_cache_ttl(self._cli_version(binary, request.plan.env)):
             return {}
         return {_TTL_ENV: _SESSION_TTL}
 
@@ -2440,7 +2450,7 @@ class AnthropicAdapter(Adapter):
             )
 
         sdk = self._sdk()
-        cli_path, cli_note = self._cli_status(sdk)
+        cli_path, cli_note = self._request_cli(sdk, request)
         if cli_note:
             notes.append(cli_note)
         if cli_path is None:
@@ -2650,7 +2660,7 @@ class AnthropicAdapter(Adapter):
         if not self.is_available():
             return None, ""
         try:
-            binary, _ = self._cli_status(self._sdk())
+            binary, _ = self._request_cli(self._sdk(), request)
         except SubpassError:
             return None, ""
         if binary is None:
@@ -3019,7 +3029,7 @@ class AnthropicAdapter(Adapter):
         additions = _explicit_env_additions(request.plan)
         if not request.persist:
             additions[_SKIP_HISTORY_ENV] = "1"
-        additions.update(self._ttl_env(sdk, request.plan))
+        additions.update(self._ttl_env(sdk, request))
         return additions
 
     @staticmethod
