@@ -43,6 +43,53 @@ with a 935-character prompt (~235 tokens), reported usage
 adds about 1,000 tokens (the form and a minimal setup), not the ~60K a bare
 `claude -p` carries. The per-call overhead is not what caps throughput here.
 
+**Measured since (2026-11-21, rag-ingest-poc ingest on `anthropic-work`):**
+the cap is process start-up, not tokens.
+
+- **Same symptom.** Document ingest (Sonnet and Haiku, effort high) finished
+  7.1 calls a minute with 4 workers and 5.8 with 8. With 8, 7.5 calls were
+  in flight on average, but each took ~77 s instead of ~28 s.
+- **A one-word call takes 10-15 s; the model takes ~1.4 s of it.** Timed
+  through `bridge.ask` (Haiku 5.5): 17.7, 13.6, 14.3 s. The bundled
+  `claude.exe --version` alone takes ~2 s (a 200 MB binary; the machine runs
+  Norton).
+- **Claude Code's `--debug` log of one call (2.1.318), first log line to API
+  dispatch ~6.9 s:** LSP manager start-up 1.8 s with no LSP servers; then,
+  right after it walks `<config dir>/plugins/cache` ("Keeping
+  .../pyright-lsp"), `[event-loop-stall] blocked for 3792ms` (3720 and
+  4569 ms on two other calls). A start-up fetch times out (`[Bootstrap]
+  timeout of 5000ms`) because of the stall. In one call: "Lock acquisition
+  took longer than expected - another Claude instance may be running".
+- **The config directory is shared and large.** `anthropic-work` uses
+  `~/.claude-work`, which interactive sessions also use: 3,454 files, with
+  `projects/` (interactive transcripts) at 876 files and 424 MB,
+  `file-history/` at 1,393 files, the plugin cache at 829 files, and 54 leaked
+  `policy-limits.json.stamp.json.tmp.*` files. Every start rewrites the 165 KB
+  `.claude.json` (mostly cached feature flags) under a file lock.
+- **Inference, not yet shown:** the stall is start-up housekeeping over the
+  config directory (plugin cache, old transcripts), so it grows with
+  interactive use; and concurrent starts queue on the `.claude.json` lock as
+  well as on modelpass's `_ENV_LOCK` (held across `client.connect()` in
+  `adapters/anthropic.py`). Test: the same call on a connection with a fresh,
+  dedicated `config_dir`.
+- **What modelpass does not add:** no transcripts
+  (`CLAUDE_CODE_SKIP_PROMPT_HISTORY` works; no `modelpass-run` project folders
+  in the config directory).
+
+**Proposal, added 2026-11-21** (numbered after the list below):
+
+6. **A dedicated config directory per workload.** Document (and in `connect`)
+   that bulk stateless work should use its own connection with its own
+   `config_dir`, never the one interactive sessions use. The directory needs
+   its own login.
+7. **Spawn without the process-wide lock.** `_scrubbed_process_env` removes
+   keys from `os.environ` across `connect()`, so starts are serialized. Passing
+   a scrubbed environment to the child directly (if the SDK transport allows
+   it) would let starts overlap. Keep the guarantee test.
+8. **Say when start-up dominates.** The receipt could carry start-up time
+   (spawn to first API dispatch) beside model time, so a caller sees
+   "13 s start-up, 1.4 s model" instead of a slow call.
+
 **Not yet known (measure first):**
 
 - Whether the same ~1,000-token overhead holds on other runtimes and on
@@ -210,3 +257,44 @@ different connection.
 - A replayed conversation reads its earlier turns from the cache, and the usage
   shows it.
 - Live tests have been run by the owner.
+
+## Housekeeping: config directories, scratch folders and the run log (proposed 2026-11-21)
+
+**Why.** Things modelpass creates, or relies on, grow without bound, and one
+of them slows every subscription call (see "Throughput of many small calls",
+measured 2026-11-21).
+
+**Measured (2026-11-21, one Windows machine):**
+
+- `~/.modelpass/runs.jsonl`: 82 MB, 89,954 lines since 2026-08-18. Metadata
+  only (connection, model, tokens, status); no prompts or answers.
+- About 100 empty `modelpass-run-*` scratch folders in `%TEMP%`, one per call,
+  never removed.
+- In the `anthropic-work` config directory (shared with interactive Claude
+  Code sessions): 54 leaked `policy-limits.json.stamp.json.tmp.*` files
+  (2026-11-08 to 2026-11-20), and 424 MB of interactive transcripts in
+  `projects/`.
+- modelpass keeps **no copy** of Claude Code transcripts. `ConversationStore`
+  is an opt-in store for apps that use it; interactive sessions do not go
+  through modelpass. Deleting a transcript loses it.
+
+**Proposal:** `modelpass clean [<connection>] [--dry-run]`, printing what it
+would remove and how much before removing anything.
+
+1. **By default (safe, modelpass's own leftovers):** empty `modelpass-run-*`
+   scratch folders not in use; leaked `*.tmp.*` files in the connection's
+   config directory older than a day; rotate `runs.jsonl` (keep 90 days,
+   archive the rest to a dated, compressed file beside it).
+2. **Only when asked, dry run first:** transcripts and file history older
+   than N days in a config directory (`--transcripts-older-than 60d`), archived
+   to a zip unless `--delete` is given. Never on a config directory a live
+   Claude Code process is using.
+3. **Check Claude Code's own `cleanupPeriodDays`** before building item 2: if
+   setting it in the config directory's `settings.json` does the job, document
+   that instead.
+4. **Remove a call's scratch folder when the call ends**, so item 1 stops
+   finding any.
+
+**Done when:** `modelpass clean --dry-run` reports the above on this machine,
+a real run removes only what it reported, and the throughput measurement is
+repeated after it.
