@@ -786,6 +786,14 @@ class Connection:
     #: lifetime the runtime accepts. ``None`` means ``"5m"`` in the default mode on
     #: ``anthropic-api``, and ``"auto"`` everywhere else.
     prompt_cache_time: str | None = None
+    #: The vendor program this connection runs (config key ``program``), for
+    #: someone who wants to lock a subscription connection to one install. An
+    #: advanced setting: left unset, modelpass runs the program the vendor's
+    #: desktop app installs and keeps updated (:mod:`modelpass.programs`, owner
+    #: decision 2026-11-30). Client apps never pass a binary path; this is the
+    #: only override. A path that does not exist refuses the run rather than
+    #: falling back to another program.
+    program: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not _NAME_RE.match(self.name):
@@ -811,6 +819,22 @@ class Connection:
                     "credential directory could select a different account by working directory"
                 )
             object.__setattr__(self, "config_dir", str(expanded))
+
+        if self.program is not None:
+            if not isinstance(self.program, str) or not self.program.strip():
+                raise InvalidConnection("program must be a non-empty path")
+            if self.runtime not in {Runtime.ANTHROPIC_SDK, Runtime.OPENAI_SDK}:
+                raise InvalidConnection(
+                    "program is only supported by the anthropic-sdk and openai-sdk "
+                    "runtimes, the two that drive a vendor program"
+                )
+            expanded_program = Path(self.program.strip()).expanduser()
+            if not expanded_program.is_absolute():
+                raise InvalidConnection(
+                    "program must be an absolute path (or start with '~'); a relative "
+                    "path could run a different program from a different working directory"
+                )
+            object.__setattr__(self, "program", str(expanded_program))
 
         if self.nickname is not None:
             if not isinstance(self.nickname, str) or not self.nickname.strip():
@@ -1090,6 +1114,7 @@ class Connection:
             "display_name": self.display_name,
             "vendor": self.vendor,
             "config_dir": self.config_dir,
+            "program": self.program,
             "base_url": self.base_url,
             "verified_identity": (
                 self.account_binding.to_dict() if self.account_binding else None

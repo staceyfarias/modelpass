@@ -484,32 +484,38 @@ different build your config points at. On Anthropic that resolved binary is usua
 SDK's bundled one rather than whatever `claude --version` reports, which is why the
 receipt is the answer and the shell is not.
 
-> **The two-installs trap.** A vendor's desktop app may install its own auto-updating
-> copy of the CLI somewhere that is **not on `PATH`** — Codex does this, under
-> `AppData\Local\OpenAI\Codex\bin\<hash>\` on Windows. Your app then works fine on the
-> newest models while `codex` in a shell is months behind, and modelpass gets the old one.
-> Keep the `PATH` install current (`npm install -g @openai/codex@latest`) rather than
-> assuming the app's version is the one in play. modelpass **reports** the mismatch and
-> deliberately does not resolve it for you: silently switching which executable a chat
-> call launches, because modelpass went looking for a config value, is the ambient
-> influence this project refuses. Point it somewhere specific with
-> `options={"codex_bin": ...}` if you mean to.
+> **Which program runs: the desktop app's, by default** (since 2026-11-30). A machine
+> often has several copies of the vendor program — the one a desktop app installs and
+> keeps updated, an npm or standalone install, the copy bundled inside a pip package —
+> and they do not accept the same models. A subscription connection runs, in order:
+>
+> 1. the connection's own `program`, if set (`--program PATH` at `modelpass connect`);
+> 2. the desktop app's program — the Codex desktop app's `codex.exe` on `openai-sdk`,
+>    Claude Desktop's own verified Claude Code on `anthropic-sdk` (Windows; macOS and
+>    Linux skip this step until the paths are checked there);
+> 3. what modelpass ran before: `codex` on `PATH`; `claude-agent-sdk`'s bundled
+>    `claude`, then `PATH`.
+>
+> The receipt's `codex binary:` / `claude binary:` line names the program, its version
+> and why it was chosen. A client app never passes a path: `options={"codex_bin": ...}`
+> and `options={"cli_path": ...}` are refused. `program` is the one override, for
+> locking a connection to another install; a `program` that does not exist refuses the
+> run rather than falling back.
 
 ### Updating the subscription SDKs
 
-**Nothing updates these for you.** A desktop app updates itself, and that has no effect
-on what modelpass runs. The two vendors also work differently, so the upgrade that
-matters is not the same one:
+**With the desktop app installed, it updates the program for you** (since
+2026-11-30): modelpass runs the app's own copy, so keeping the app current is the
+upgrade. Without the app, modelpass falls back to what it ran before, and nothing
+updates that for you:
 
-| Runtime | What modelpass runs | Upgrade it with |
+| Runtime | With the desktop app | Without it — upgrade with |
 | --- | --- | --- |
-| `anthropic-sdk` | The `claude` binary bundled inside `claude-agent-sdk` | `pip install -U claude-agent-sdk` |
-| `openai-sdk` | The `codex` on your `PATH` | `npm install -g @openai/codex@latest` |
+| `anthropic-sdk` | Claude Desktop's own Claude Code | `pip install -U claude-agent-sdk` (its bundled `claude`) |
+| `openai-sdk` | The Codex desktop app's `codex.exe` | `npm install -g @openai/codex@latest` (the `codex` on `PATH`) |
 
-On Anthropic, upgrading the `claude` you type does not change modelpass, because the
-pip package carries its own copy. On Codex it is the other way round: upgrading the
-`PATH` install does change modelpass, and `pip install -U openai-codex` does not, unless
-you point `options={"codex_bin": ...}` at the binary that package ships.
+A connection with `program` set runs that program whatever is installed, and
+updating it is yours.
 
 Upgrade when a run fails with a "requires a newer version" error, when you want a model
 or feature your current version lacks, or as a periodic habit. Then confirm what

@@ -180,6 +180,7 @@ _CONNECTION_KEYS = frozenset(
         "description",
         "nickname",
         "configDir",
+        "program",
         "baseUrl",
         "verifiedIdentity",
         "verifiedCapabilities",
@@ -394,6 +395,8 @@ def connection_to_dict(connection: Connection) -> dict[str, Any]:
         data["nickname"] = connection.nickname
     if connection.config_dir is not None:
         data["configDir"] = connection.config_dir
+    if connection.program is not None:
+        data["program"] = connection.program
     if connection.base_url is not None:
         data["baseUrl"] = connection.base_url
     if connection.account_binding is not None:
@@ -500,6 +503,7 @@ def connection_from_dict(name: str, data: Mapping[str, Any]) -> Connection:
         description=data.get("description"),
         nickname=data.get("nickname"),
         config_dir=data.get("configDir"),
+        program=data.get("program"),
         base_url=data.get("baseUrl"),
         account_binding=_account_binding_from_dict(
             name, data.get("verifiedIdentity")

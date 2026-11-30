@@ -7,6 +7,19 @@ work landed.
 
 ### Changed
 
+- **Subscription connections run the desktop app's own program by default**
+  (2026-11-30, owner decision; reverses D2's "`PATH` only" for these programs).
+  `openai-sdk` runs the Codex desktop app's `codex.exe`, found through the MSIX
+  package's install folder in the registry; `anthropic-sdk` runs Claude
+  Desktop's own verified Claude Code. Without the app, each falls back to what
+  it ran before (`PATH` for Codex; the SDK's bundled `claude`, then `PATH`).
+  Windows only for now. The receipt's `codex binary:` / `claude binary:` line
+  now says why that program was chosen. Found after a live run on the npm 0.151
+  Codex was refused `gpt-6.2-sol`, which the app's 0.171 catalogue lists.
+- **`options={"codex_bin": ...}` and `options={"cli_path": ...}` are refused**
+  (2026-11-30): a client app never chooses the program. The preflight says to
+  set `program` on the connection instead. The `OpenAIAdapter(codex_bin=...)`
+  constructor seam stays, for tests and embedders that build their own adapter.
 - `anthropic-sdk` checks the executable selected by `options={"cli_path": ...}`
   for login and version, and uses that version for cache TTL checks (2026-11-26).
 - **`Bridge.models` shows the latest version of each series by default**
@@ -16,6 +29,12 @@ work landed.
 
 ### Added
 
+- **`program` on a connection** (2026-11-30; config key `program`,
+  `--program PATH` at `modelpass connect`, `program=` on
+  `manage.plan_connection`): an advanced setting that locks an `anthropic-sdk`
+  or `openai-sdk` connection to one installed program. Absolute paths only; a
+  program that does not exist refuses the run rather than falling back.
+  `modelpass.programs` is new and holds the lookup.
 - **Short model names work wherever a model id goes** (2026-11-25), in any
   case: `sol`, `astra`, `terra` and `luna` on `openai-sdk` and `openai-api`;
   `haiku`, `sonnet`, `opus` and `fable` on `anthropic-sdk` and `anthropic-api`.

@@ -219,6 +219,15 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         ),
     )
     connect.add_argument(
+        "--program",
+        metavar="PATH",
+        help=(
+            "advanced: lock this connection to one vendor program (codex or "
+            "claude). Left out, modelpass runs the program the vendor's desktop "
+            "app installs and keeps updated"
+        ),
+    )
+    connect.add_argument(
         "--warn-at-tokens",
         type=int,
         metavar="N",
@@ -540,6 +549,7 @@ def _connect(
         description=args.description,
         nickname=args.nickname,
         config_dir=args.config_dir,
+        program=args.program,
         allow_env=tuple(args.allow_env),
         groups=tuple(args.group),
         # The existence gate above is this command's own, with its own wording
@@ -1108,6 +1118,8 @@ def _list(args: argparse.Namespace, bridge: Bridge, out: IO[str]) -> int:
                 print(f"      allowEnv  {', '.join(connection.allow_env)}", file=out)
             if connection.config_dir:
                 print(f"      configDir {connection.config_dir}", file=out)
+            if connection.program:
+                print(f"      program   {connection.program}", file=out)
             if connection.description:
                 print(f"      note      {connection.description}", file=out)
         print("", file=out)

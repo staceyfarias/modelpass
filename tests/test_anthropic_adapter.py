@@ -1194,7 +1194,7 @@ def _default_request(subscription_connection):
     )
 
 
-def test_an_explicit_cli_path_drives_the_login_probe_and_the_sdk_launch(
+def test_the_connections_program_drives_the_login_probe_and_the_sdk_launch(
     monkeypatch, subscription_connection, tmp_path
 ):
     binary = tmp_path / "claude.exe"
@@ -1206,16 +1206,35 @@ def test_an_explicit_cli_path_drives_the_login_probe_and_the_sdk_launch(
         return dict(_LOGGED_IN)
 
     adapter, _ = _preflight_adapter(monkeypatch, auth_status=auth_status)
+    connection = replace(subscription_connection, program=str(binary))
     request = replace(
-        _default_request(subscription_connection),
+        _default_request(connection),
         messages=(Message(Role.USER, "hi"),),
-        options={"cli_path": binary},
     )
     receipt = adapter.identity_preflight(request)
     assert receipt.ok
     assert probed == [str(binary)]
-    assert any(note.startswith(f"claude binary: {binary} (") for note in receipt.notes)
+    (line,) = [note for note in receipt.notes if note.startswith("claude binary:")]
+    assert line.startswith(f"claude binary: {binary} (")
+    assert line.endswith("set on this connection (program); the Claude desktop app's "
+                         "copy is not used")
     assert launch_options(monkeypatch, request)["cli_path"] == probed[0]
+
+
+def test_a_cli_path_option_is_refused_not_obeyed(monkeypatch, subscription_connection, tmp_path):
+    """A client app does not choose the program (owner decision, 2026-11-30)."""
+    binary = tmp_path / "claude.exe"
+    binary.touch()
+    adapter, _ = _preflight_adapter(monkeypatch, auth_status=lambda p, e: dict(_LOGGED_IN))
+    request = replace(
+        _default_request(subscription_connection),
+        messages=(Message(Role.USER, "hi"),),
+        options={"cli_path": str(binary)},
+    )
+    receipt = adapter.preflight(request)
+    assert not receipt.ok
+    assert "options['cli_path'] is no longer read" in receipt.problem
+    assert "set 'program' on the modelpass connection" in receipt.problem
 
 
 def _poison_credential_file(root) -> Path:

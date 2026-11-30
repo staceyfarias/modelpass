@@ -675,8 +675,8 @@ class Adapter(abc.ABC):
     #: unrecognized keys to the vendor SDK and so cannot say what is unknown.
     #:
     #: A closed set is what lets an unknown key be *reported* rather than
-    #: silently ignored. That matters more here than it looks: ``codex_bin`` is
-    #: the documented lever for which binary actually runs, and a typo'd
+    #: silently ignored. That matters more here than it looks: ``codex_bin`` was (until
+    #: 2026-11-30) the lever for which binary ran, and a typo'd
     #: ``codex_bn`` or a Codex key on an Anthropic connection currently does
     #: nothing at all -- indistinguishable, from the outside, from a working
     #: override. It is the same failure shape as Codex silently ignoring an

@@ -2139,11 +2139,10 @@ def test_the_option_surface_is_the_one_isolation_was_checked_against():
         {"allow_configured_mcp_servers": True},
         {"cwd": "C:/work/repo"},
         {"codex_home": "C:/somewhere/else"},
-        {"codex_bin": "C:/codex/codex.exe"},
         {"transport": TRANSPORT_APP_SERVER},
         {"native_tools": True, "allow_configured_mcp_servers": True, "cwd": "C:/w"},
     ],
-    ids=["native_tools", "allow_configured", "cwd", "codex_home", "codex_bin",
+    ids=["native_tools", "allow_configured", "cwd", "codex_home",
          "explicit-app-server", "all-together"],
 )
 def test_a_caller_option_cannot_undo_isolation(options):

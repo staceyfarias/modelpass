@@ -15,6 +15,22 @@ from modelpass.testing import FakeAdapter
 from modelpass.types import AuthMode
 
 
+@pytest.fixture(autouse=True)
+def _no_desktop_app_programs(monkeypatch):
+    """Keep the machine's own desktop apps out of every test (D2: offline, hermetic).
+
+    modelpass runs the Codex app's and Claude Desktop's own programs by default
+    (:mod:`modelpass.programs`). On a developer machine that has them, every
+    test that expects the PATH or SDK fallback would otherwise find the real
+    app instead. ``tests/test_programs.py`` drives the lookup through its own
+    seams.
+    """
+    import modelpass.programs as programs
+
+    monkeypatch.setattr(programs, "_registry_packages", lambda: ())
+    monkeypatch.setattr(programs, "_claude_desktop_root", lambda: None)
+
+
 @pytest.fixture
 def store(tmp_path) -> ConnectionStore:
     return ConnectionStore(tmp_path / "modelpass-home")

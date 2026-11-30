@@ -160,11 +160,13 @@ Two influences on a Codex run cannot be scrubbed, so the preflight receipt
 **names** them instead (2026-08-30):
 
 * **Which binary.** Two Codex installs can coexist -- an npm shim on ``PATH`` and
-  a newer build the Desktop app uses, named by ``CODEX_CLI_PATH`` in
-  ``config.toml`` -- and they do not accept the same models. The receipt reports
-  the resolved path and its ``--version``, and says so when the config names a
-  different one. modelpass does not *switch* binaries on a config value it went
-  looking for; ``options={"codex_bin": ...}`` is the written-down lever (D2).
+  the newer build the Codex desktop app installs and keeps updated -- and they do
+  not accept the same models. **Since 2026-11-30 modelpass runs the desktop
+  app's program by default** (owner decision, reversing D2's "PATH only"; the
+  order is in :mod:`modelpass.programs`), and the receipt reports the path, its
+  ``--version`` and why that one was chosen. The one override is ``program`` on
+  the modelpass connection; ``options={"codex_bin": ...}`` is refused, because a
+  client app does not choose the program.
 * **``AGENTS.md``.** Codex fills ``turn_context.user_instructions`` from
   ``<codex home>/AGENTS.md`` on every run and from ``AGENTS.md`` in the run's cwd
   and every ancestor directory. Relocating ``CODEX_HOME`` would isolate it and
@@ -369,6 +371,12 @@ from ..preflight import (
     Receipt,
     check_launch_args,
 )
+from ..programs import (
+    SOURCE_FALLBACK,
+    Program,
+    codex_desktop_program,
+    connection_program,
+)
 from ..reasoning import stated_reasoning
 from ..runtimes import Runtime
 from ..schema import build_structured_event, openai_strict_issues
@@ -534,10 +542,12 @@ def read_configured_cli_path(home: Path) -> str | None:
     0.117.0 shim cannot drive a model a 0.150 build can (observed live
     2026-08-30, HTTP 400 at request validation).
 
-    Read for the **receipt only**. modelpass does not run a binary because a config
-    file it went looking for named one -- that is exactly the ambient influence
-    D2 refuses, and it would mean a chat call silently changing which executable
-    it launched. ``options={"codex_bin": ...}`` is the written-down override.
+    Read for the **receipt only**, and still not obeyed after the 2026-11-30
+    reversal of D2's "PATH only" (:mod:`modelpass.programs`): the value names one
+    version-specific package folder (``OpenAI.Codex_26.1120.6357.0_...``) and
+    goes stale at the next app update, while modelpass now finds the Codex
+    desktop app's current program itself. A connection that must run another
+    install sets ``program`` on the modelpass connection.
     """
     value = _read_codex_config(home).get("CODEX_CLI_PATH")
     return value.strip() if isinstance(value, str) and value.strip() else None
@@ -578,16 +588,18 @@ def agents_md_sources(home: Path, cwd: str | os.PathLike[str] | None = None) -> 
 
 
 def _which_codex() -> str | None:
-    """Locate a runnable Codex CLI.
+    """Locate a Codex CLI on ``PATH`` -- the **last** step of the lookup.
 
     On Windows, npm installs an extensionless POSIX shim next to ``codex.cmd``;
     ``shutil.which("codex")`` returns the shim, which ``CreateProcess`` rejects
     with WinError 193. Prefer the executable extensions explicitly.
 
-    This searches ``PATH`` only, which on a machine with two installs finds the
-    npm shim and not the newer Local\\OpenAI\\Codex build. Deliberate: see
-    :func:`read_configured_cli_path` for why the config's ``CODEX_CLI_PATH`` is
-    reported rather than obeyed.
+    This used to be the whole lookup, by decision (D2): ``PATH`` only. The owner
+    reversed that on 2026-11-30, after a live run launched the npm 0.151 Codex
+    first on ``PATH`` and OpenAI refused a model the Codex app's 0.171 had put
+    in the catalogue modelpass offers. The order now lives in
+    :meth:`OpenAIAdapter._resolve_program` (see :mod:`modelpass.programs`):
+    the connection's ``program``, then the Codex desktop app's program, then this.
     """
     if os.name == "nt":
         for name in ("codex.cmd", "codex.exe", "codex.bat"):
@@ -766,7 +778,7 @@ def resolve_transport(options: Mapping[str, Any]) -> str:
     connection would carry is now the value it gets for free, so the only thing
     a stored field would buy is pinning a connection to the opt-out, which
     ``options=`` already does per call and which no consumer has asked for. It
-    stays a written-down option, next to ``codex_bin``.
+    stays a written-down option.
 
     An unrecognized value is **refused rather than defaulted**. Silently running
     the default for a caller who typed ``"appserver"`` is precisely the
@@ -1928,8 +1940,8 @@ def _default_codex_version(binary: str, env: dict[str, str]) -> str | None:
     """``codex --version`` for the resolved binary. Costs no tokens.
 
     Probed only for a binary that is a concrete file on disk -- which is what
-    :func:`_which_codex` returns and what ``options={"codex_bin": ...}`` should
-    be. A bare command name is reported as it was given rather than run: a
+    the program lookup returns and what a connection's ``program`` should be.
+    A bare command name is reported as it was given rather than run: a
     receipt describing a launch should not itself launch something to find out
     what it was handed.
 
@@ -3507,6 +3519,14 @@ _EXEC_NOT_ISOLATED_NOTE = (
 )
 
 
+#: Why ``options={"codex_bin": ...}`` is refused (owner decision, 2026-11-30).
+_CODEX_BIN_REFUSAL = (
+    "options['codex_bin'] is no longer read: modelpass chooses the Codex program "
+    "itself (the Codex desktop app's, by default). To lock this connection to "
+    "another install, set 'program' on the modelpass connection"
+)
+
+
 class OpenAIAdapter(Adapter):
     """Drives the Codex runtime under a ChatGPT subscription login."""
 
@@ -3598,17 +3618,54 @@ class OpenAIAdapter(Adapter):
 
     @classmethod
     def is_available(cls) -> bool:
-        if _which_codex() is not None:
+        if codex_desktop_program() is not None or _which_codex() is not None:
             return True
         return importlib.util.find_spec(_CODEX_MODULE) is not None
 
     # --- preflight -------------------------------------------------------------
 
+    def _resolve_program(self, request: RunRequest | SessionRequest) -> Program | None:
+        """Which Codex this request runs, and why (owner decision, 2026-11-30).
+
+        1. The connection's ``program`` -- the one override, set on the modelpass
+           connection, never passed by a client app.
+        2. The adapter's own ``codex_bin`` -- a constructor seam for tests and
+           embedders that build their own adapter; the bridge never sets it.
+        3. The Codex desktop app's ``codex.exe`` (:func:`codex_desktop_program`).
+        4. ``PATH`` (:func:`_which_codex`), with the receipt saying the app was
+           not found.
+
+        ``options={"codex_bin": ...}`` is refused rather than read: a client app
+        must not choose the program (:data:`_CODEX_BIN_REFUSAL`).
+        """
+        chosen = connection_program(request.connection.program, "Codex")
+        if chosen is not None:
+            return chosen
+        if self._codex_bin:
+            return Program(
+                path=str(self._codex_bin),
+                source="adapter",
+                why="set on this adapter (codex_bin)",
+            )
+        chosen = codex_desktop_program()
+        if chosen is not None:
+            return chosen
+        found = _which_codex()
+        if found is None:
+            return None
+        return Program(
+            path=found,
+            source=SOURCE_FALLBACK,
+            why="found on PATH; the Codex desktop app was not found",
+        )
+
     def _resolve_binary(self, request: RunRequest | SessionRequest) -> str | None:
-        override = request.options.get("codex_bin") or self._codex_bin
-        if override:
-            return str(override)
-        return _which_codex()
+        if "codex_bin" in request.options:
+            raise CapabilityNotSupported(
+                self.runtime.value, "codex_bin", detail=_CODEX_BIN_REFUSAL
+            )
+        program = self._resolve_program(request)
+        return program.path if program is not None else None
 
     def _codex_home_for(self, request: RunRequest | SessionRequest) -> Path:
         return codex_home(
@@ -3651,24 +3708,36 @@ class OpenAIAdapter(Adapter):
             return {}
         return {"model": model, "model_source": source}
 
-    def _binary_notes(self, request: RunRequest, binary: str, home: Path) -> tuple[str, ...]:
-        """Which Codex this run will launch, and whether another one is configured.
+    def _binary_notes(
+        self, request: RunRequest, program: Program, home: Path
+    ) -> tuple[str, ...]:
+        """Which Codex this run will launch, why that one, and what else is configured.
 
         A stale CLI is a failure mode the receipt is well placed to pre-announce:
         an 0.117.0 shim on ``PATH`` cannot drive a model a newer build can, and
         the rejection arrives as an opaque 400 mid-run rather than as a line read
-        beforehand (operational finding, 2026-08-30).
+        beforehand (operational finding, 2026-08-30; again 2026-11-30, a 0.151
+        npm install against the Codex app's 0.171 catalogue). So the line names
+        the reason the program was chosen, not only its path.
         """
+        binary = program.path
         version = self._codex_version(binary, self._child_env(request))
-        notes = [f"codex binary: {binary}" + (f" ({version})" if version else "")]
+        notes = [
+            f"codex binary: {binary}"
+            + (f" ({version})" if version else "")
+            + f" -- {program.why}"
+        ]
         configured = read_configured_cli_path(home)
-        if configured and os.path.normcase(configured) != os.path.normcase(binary):
+        if (
+            program.source == SOURCE_FALLBACK
+            and configured
+            and os.path.normcase(configured) != os.path.normcase(binary)
+        ):
             notes.append(
                 f"{_display_path(home / 'config.toml')} names a different Codex build "
-                f"in CODEX_CLI_PATH ({configured}); this run uses the one resolved on "
+                f"in CODEX_CLI_PATH ({configured}); this run uses the one found on "
                 "PATH above, and the two versions do not necessarily accept the same "
-                "models. modelpass does not switch binaries on a config value -- pass "
-                "options={'codex_bin': ...} to run that one"
+                "models. Set 'program' on this connection to run that one"
             )
         return tuple(notes)
 
@@ -3836,21 +3905,38 @@ class OpenAIAdapter(Adapter):
         plan = request.plan
         home = self._codex_home_for(request)
         model_fields = self._model_fields(request, home)
-        binary = self._resolve_binary(request)
-        if binary is None:
+        if "codex_bin" in request.options:
+            return Receipt.from_plan(
+                plan, ok=False, problem=_CODEX_BIN_REFUSAL, **model_fields
+            )
+        program = self._resolve_program(request)
+        if program is None:
             return Receipt.from_plan(
                 plan,
                 runtime_available=False,
                 ok=False,
                 problem=(
-                    "codex CLI not found; install the Codex CLI (or 'pip install "
-                    "modelpass[openai]' and pass options={'codex_bin': ...})"
+                    "Codex not found: install the Codex desktop app (or the Codex "
+                    "CLI), or set 'program' on this connection"
                 ),
+                **model_fields,
+            )
+        binary = program.path
+        if request.connection.program and not os.path.isfile(binary):
+            return Receipt.from_plan(
+                plan,
+                runtime_available=False,
+                ok=False,
+                problem=(
+                    f"the program set on this connection does not exist: {binary}. "
+                    "Fix or remove 'program' to run the Codex desktop app's own"
+                ),
+                notes=(f"codex binary: {binary} -- {program.why}",),
                 **model_fields,
             )
 
         notes = (
-            *self._binary_notes(request, binary, home),
+            *self._binary_notes(request, program, home),
             *_credential_store_notes(request, home),
             *self._transport_notes(request),
             *self._instruction_notes(request, home),

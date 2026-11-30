@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+import modelpass.adapters.openai as openai_adapter_module
 from modelpass.adapters.base import RunRequest, SessionRequest
 from modelpass.adapters.openai import (
     _TRANSCRIPT_PREAMBLE,
@@ -1539,6 +1540,7 @@ def codex_home_dir(tmp_path, *, config: str | None = None, agents_md: str | None
 
 
 def disclosure_receipt(home, *, cwd=None, version="codex-cli 0.117.0", binary="codex"):
+    """A preflight receipt. ``binary=None`` takes the real lookup (PATH, here)."""
     connection = codex_connection()
     adapter = OpenAIAdapter(
         codex_bin=binary,
@@ -1565,26 +1567,37 @@ def test_the_receipt_names_the_resolved_codex_binary_and_its_version(tmp_path):
 def test_a_version_the_probe_could_not_read_is_an_absence_not_a_guess(tmp_path):
     receipt = disclosure_receipt(codex_home_dir(tmp_path), version=None)
     (line,) = [note for note in receipt.notes if note.startswith("codex binary:")]
-    assert line == "codex binary: codex"
+    assert line == "codex binary: codex -- set on this adapter (codex_bin)"
 
 
-def test_the_receipt_names_a_configured_codex_build_that_is_not_the_resolved_one(tmp_path):
-    """The 0.117.0-shim-vs-newer-build trap, pre-announced instead of hit mid-run."""
+def test_the_receipt_names_a_configured_codex_build_that_is_not_the_resolved_one(
+    tmp_path, monkeypatch
+):
+    """The 0.117.0-shim-vs-newer-build trap, pre-announced instead of hit mid-run.
+
+    Only on the PATH fallback, which is the one case left where it can happen:
+    with the Codex desktop app present, modelpass runs the app's program.
+    """
+    monkeypatch.setattr(openai_adapter_module, "_which_codex", lambda: "/usr/bin/codex")
     home = codex_home_dir(
         tmp_path, config='model = "gpt-5.6-luna"\nCODEX_CLI_PATH = "/opt/newer/codex.exe"\n'
     )
-    receipt = disclosure_receipt(home, binary="/usr/bin/codex")
+    receipt = disclosure_receipt(home, binary=None)
     joined = " ".join(receipt.notes)
     assert "/opt/newer/codex.exe" in joined
     assert "CODEX_CLI_PATH" in joined
     # Named, never obeyed: the run still launches what PATH resolved.
     assert "codex binary: /usr/bin/codex" in joined
-    assert "options={'codex_bin': ...}" in joined
+    assert "the Codex desktop app was not found" in joined
+    assert "Set 'program' on this connection" in joined
 
 
-def test_a_configured_cli_path_equal_to_the_resolved_one_is_not_worth_a_note(tmp_path):
+def test_a_configured_cli_path_equal_to_the_resolved_one_is_not_worth_a_note(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(openai_adapter_module, "_which_codex", lambda: "/usr/bin/codex")
     home = codex_home_dir(tmp_path, config='CODEX_CLI_PATH = "/usr/bin/codex"\n')
-    receipt = disclosure_receipt(home, binary="/usr/bin/codex")
+    receipt = disclosure_receipt(home, binary=None)
     assert not any("CODEX_CLI_PATH" in note for note in receipt.notes)
 
 

@@ -709,8 +709,9 @@ def app_server_argv(binary: str, config_overrides: Sequence[str] = ()) -> list[s
     """The launch: ``<codex> app-server --listen stdio://`` plus any ``-c`` pairs.
 
     A function rather than a constant so the binary stays where every other
-    launch in this package puts it -- resolved by the adapter, overridable with
-    ``options={"codex_bin": ...}`` (D2) -- and so the newline-free property S1
+    launch in this package puts it -- resolved by the adapter (the Codex desktop
+    app's program by default, or the connection's ``program``;
+    :mod:`modelpass.programs`) -- and so the newline-free property S1
     made load-bearing is pinnable by a test on one callable.
 
     ``config_overrides`` is the already-built ``-c key=value`` argument list.

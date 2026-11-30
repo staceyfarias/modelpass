@@ -148,7 +148,7 @@ What each argument promises:
 | `stop_at_tokens` / `warn_at_tokens` | Shorthand for "the connection's guards, but a tighter ceiling here". They start from the connection's own guards, so lowering a ceiling never quietly disarms a configured failover. `0` means no guard. **Refused alongside `guards=`** — two ways of saying the same thing, one of which would have to silently lose. **Omitting them is not the same as having none**: a call that mentions no guard is bounded by whatever the *connection* configures, and each guard is its own switch, so `stop_at_tokens=0` leaves a configured warning armed. Pass both zeros to run one call unguarded. modelpass ships no default thresholds at all, so a connection that configures none has none — see [guards.md](guards.md) for the full table. |
 | `allow_failover=False` | Declines a configured quota failover for this call only. Same refusal rule against `guards=`. `True` states the default out loud; it does not *enable* a failover nobody configured. |
 | `raise_on_stop` | Turns guard stop / quota exhaustion back into raises. |
-| `options` | Per-call launch levers, e.g. `{"codex_bin": ...}`, `{"transport": "app-server"}`, `{"max_turns": N}`. Unknown keys are noted on the receipt rather than silently dropped. |
+| `options` | Per-call launch levers, e.g. `{"transport": "app-server"}`, `{"max_turns": N}`. Unknown keys are noted on the receipt rather than silently dropped. Which vendor program runs is not one of them: `{"codex_bin": ...}` and `{"cli_path": ...}` are refused (2026-11-30); see §3 "Which program runs". |
 | `tools` / `mcp_servers` | Hand the runtime a tool loop inside this one call (D12). The call stays stateless — one ephemeral runtime session — but the runtime may take several internal turns, observed as `tool_call` / `tool_result`. |
 | `schema` / `schema_name` | Binds the final answer to a JSON Schema using each runtime's **native** mechanism (D13). `schema_name` defaults to the schema's `title` and matters on `anthropic-sdk`, where the mechanism is a tool call a caller's prompt may refer to by name. |
 
@@ -2149,11 +2149,15 @@ exists to refuse.
 
 ### 3.1 Anthropic (`anthropic-sdk`)
 
-**Install and auth.** `pip install modelpass[anthropic]` brings `claude-agent-sdk`;
-the SDK normally supplies the Claude Code executable. A caller can select its own
-executable with `options={"cli_path": "/absolute/path/to/claude"}`. The login
-and version checks use that executable and the connection's configured login
-directory. Sign in with `claude /login`, which lands a credential in
+**Install and auth.** `pip install modelpass[anthropic]` brings `claude-agent-sdk`.
+**Which Claude Code runs** (owner decision, 2026-11-30): the connection's own
+`program` if set; otherwise Claude Desktop's own verified copy
+(`%APPDATA%\Claude\claude-code\<version>\<hash>\claude.exe`, used only once
+Claude Desktop has written `.verified` beside it); otherwise the SDK's bundled
+executable, then `claude` on `PATH`. The receipt's `claude binary:` line names
+the program, its version and why. `options={"cli_path": ...}` is refused: a
+client app does not choose the program. The login and version checks use the
+chosen executable and the connection's configured login directory. Sign in with `claude /login`, which lands a credential in
 `~/.claude/.credentials.json` (macOS: Keychain). modelpass never opens that store,
 on any platform — not the file, not the Keychain — and so never reads, copies,
 replays or transmits what is in it: it launches the runtime and the runtime
@@ -2212,7 +2216,10 @@ tests patch `sys.platform`, which shows only that no branch reads it.
 
 Modelpass exposes this as an account profile: `name` is the stable ID used by clients,
 `nickname` is the human label, `vendor` is derived from the runtime, and `configDir`
-is the optional isolation boundary. `Account` aliases `Connection`, so older callers
+is the optional isolation boundary. `program` (2026-11-30, advanced) locks a
+subscription account to one installed vendor program instead of the desktop app's
+own; it chooses which program runs, not which account, so it is not part of a
+conversation's account binding. `Account` aliases `Connection`, so older callers
 and files remain source-compatible; `Bridge.accounts()` and `Bridge.account(id)` expose
 the higher-level terminology directly.
 
@@ -2356,14 +2363,30 @@ documents ChatGPT-authenticated Codex use and sells plans on it, and the
 found no affirmative statement blessing third-party software that wraps the CLI
 either. Silence is not permission; it is silence.
 
-Watch for the **two-installs trap**: a vendor's desktop app may install its own
-auto-updating copy of the CLI somewhere not on `PATH` (Codex does this, under
-`AppData\Local\OpenAI\Codex\bin\<hash>\` on Windows), so your app runs the newest
-models while `codex` in a shell is months behind. modelpass **reports** the
-mismatch and deliberately does not resolve it — silently switching which
-executable a chat call launches, because modelpass went looking for a config value,
-is exactly the ambient influence this project refuses. Point it somewhere
-specific with `options={"codex_bin": ...}` if you mean to.
+**Which program runs — the Codex desktop app's, by default** (owner decision,
+2026-11-30, reversing D2's "`PATH` only"). Two Codex installs can coexist, and
+they do not accept the same models: on 2026-11-30 a live run launched the npm
+0.151 Codex first on `PATH`, and OpenAI refused `gpt-6.2-sol`, a model the Codex
+app's 0.171 had put in the very catalogue modelpass offers
+(`model_not_in_accessible_catalog`). The order now:
+
+1. the connection's own `program` (config key `program`, `--program PATH` at
+   `modelpass connect`) — the one override, for locking a connection to another
+   install; a path that does not exist refuses the run;
+2. the Codex desktop app's `codex.exe`: the app is an MSIX package
+   (`OpenAI.Codex`, publisher id `2p2nqsd0c76g0`); its install folder is read
+   from the per-user package repository in the registry (`PackageRootFolder`,
+   the same answer as `Get-AppxPackage OpenAI.Codex`), newest version first, and
+   the program is `app\resources\codex.exe` inside it — Windows only for now;
+3. `codex` on `PATH`, with the receipt saying the app was not found.
+
+Not used: `AppData\Local\OpenAI\Codex\bin\<hash>\codex.exe`, a copy an earlier app
+build left behind (0.167 there against 0.171 in the package, 2026-11-30), and
+`CODEX_CLI_PATH` in `config.toml`, which names one version-specific package folder
+and goes stale at the next app update (still reported on a `PATH` fallback). The
+receipt's `codex binary:` line names the program, its version and why it was
+chosen. `options={"codex_bin": ...}` is refused: a client app does not choose the
+program. The full lookup is in `src/modelpass/programs.py`.
 
 **Two transports, one runtime identity, and `app-server` is what you get
 without asking.** The default flipped on 2026-08-31 (S7). `exec` is fully

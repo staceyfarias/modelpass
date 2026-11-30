@@ -148,6 +148,12 @@ from ..preflight import (
     check_launch_args,
     env_names_to_scrub,
 )
+from ..programs import (
+    SOURCE_FALLBACK,
+    Program,
+    claude_desktop_program,
+    connection_program,
+)
 from ..reasoning import OPTION_THINKING, ReasoningPlan, stated_reasoning
 from ..runtimes import Runtime
 from ..schema import build_structured_event
@@ -386,16 +392,61 @@ def _runnable_on_windows(path: str) -> str:
     return path
 
 
-def _with_runnable_cli(sdk: Any, options_kwargs: Mapping[str, Any]) -> dict[str, Any]:
-    """Launch options that name the binary modelpass itself resolved and
+#: Why ``options={"cli_path": ...}`` is refused (owner decision, 2026-11-30).
+_CLI_PATH_REFUSAL = (
+    "options['cli_path'] is no longer read: modelpass chooses the Claude Code "
+    "program itself (Claude Desktop's own, by default). To lock this connection to "
+    "another install, set 'program' on the modelpass connection"
+)
+
+
+def _resolve_claude_program(
+    sdk: Any, request: RunRequest | SessionRequest
+) -> tuple[Program | None, str | None]:
+    """Which Claude Code this request runs, why, and any fallback note.
+
+    The order (owner decision, 2026-11-30; :mod:`modelpass.programs`):
+
+    1. The connection's ``program`` -- the one override, never passed by a
+       client app.
+    2. Claude Desktop's own verified Claude Code (:func:`claude_desktop_program`).
+    3. What this runtime ran before: the SDK's bundled program, then ``PATH``
+       (:meth:`AnthropicAdapter._cli_status`), with the receipt saying Claude
+       Desktop's was not found.
+
+    ``options={"cli_path": ...}`` is refused before it gets here: a client app
+    does not choose the program.
+    """
+    if "cli_path" in request.options:
+        raise CapabilityNotSupported(
+            Runtime.ANTHROPIC_SDK.value, "cli_path", detail=_CLI_PATH_REFUSAL
+        )
+    chosen = connection_program(request.connection.program, "Claude")
+    if chosen is not None:
+        return Program(_runnable_on_windows(chosen.path), chosen.source, chosen.why), None
+    chosen = claude_desktop_program()
+    if chosen is not None:
+        return chosen, None
+    path, note = AnthropicAdapter._cli_status(sdk)
+    if path is None:
+        return None, note
+    return Program(
+        path=path,
+        source=SOURCE_FALLBACK,
+        why="Claude Desktop's Claude Code was not found; "
+        + ("using claude-agent-sdk's choice" if note is None else "using a native install"),
+    ), note
+
+
+def _with_runnable_cli(
+    sdk: Any, options_kwargs: Mapping[str, Any], request: RunRequest | SessionRequest
+) -> dict[str, Any]:
+    """Launch options that name the program modelpass itself resolved and
     checked, so the runtime the preflight verified is the one that runs."""
     kwargs = dict(options_kwargs)
-    if kwargs.get("cli_path") is not None:
-        kwargs["cli_path"] = _runnable_on_windows(str(kwargs["cli_path"]))
-    else:
-        path, _ = AnthropicAdapter._cli_status(sdk)
-        if path is not None:
-            kwargs["cli_path"] = path
+    program, _ = _resolve_claude_program(sdk, request)
+    if program is not None:
+        kwargs["cli_path"] = program.path
     return kwargs
 
 
@@ -1443,6 +1494,11 @@ _SESSION_RESERVED_OPTIONS: Mapping[str, str] = {
         "a fork is a different conversation from the one that was resumed, and "
         "the object would keep reporting the id it was opened with"
     ),
+    "cli_path": (
+        "modelpass chooses the Claude Code program itself (Claude Desktop's own, "
+        "by default); to lock this connection to another install, set 'program' "
+        "on the modelpass connection"
+    ),
 }
 
 
@@ -2107,7 +2163,7 @@ class AnthropicSessionHandle:
         if self._client is not None:
             return self._client
         options = self._sdk.ClaudeAgentOptions(
-            **_with_runnable_cli(self._sdk, self._options_kwargs))
+            **_with_runnable_cli(self._sdk, self._options_kwargs, self._request))
         client, spawn_scrubbed = _planned_client(self._sdk, options, self._request.plan)
         await _connect_planned(client, spawn_scrubbed, self._request.plan, None)
         self._client = client
@@ -2331,10 +2387,8 @@ class AnthropicAdapter(Adapter):
     def _request_cli(
         self, sdk: Any, request: RunRequest | SessionRequest
     ) -> tuple[str | None, str | None]:
-        override = request.options.get("cli_path")
-        if override is not None:
-            return _runnable_on_windows(str(override)), None
-        return self._cli_status(sdk)
+        program, note = _resolve_claude_program(sdk, request)
+        return (program.path if program is not None else None), note
 
     def _cached_auth_status(
         self, binary: str, env: Mapping[str, str]
@@ -2449,24 +2503,45 @@ class AnthropicAdapter(Adapter):
                 ),
             )
 
+        if "cli_path" in request.options:
+            return Receipt.from_plan(plan, ok=False, problem=_CLI_PATH_REFUSAL)
         sdk = self._sdk()
-        cli_path, cli_note = self._request_cli(sdk, request)
+        program, cli_note = _resolve_claude_program(sdk, request)
         if cli_note:
             notes.append(cli_note)
-        if cli_path is None:
+        if program is None:
             return Receipt.from_plan(
                 plan,
                 runtime_available=False,
                 ok=False,
-                problem="Claude Code binary not found; install Claude Code natively",
+                problem=(
+                    "Claude Code not found: install Claude Desktop (or Claude Code), "
+                    "or set 'program' on this connection"
+                ),
                 notes=tuple(notes),
             )
-        # Which Claude Code this will actually launch, named the way the Codex
-        # receipt names its binary. The version is the fact a user otherwise has
-        # to go and run ``claude --version`` for, and it decides real behavior:
-        # the prompt-cache TTL lever exists only from 2.1.242 (D17).
+        cli_path = program.path
+        if connection.program and not os.path.isfile(cli_path):
+            return Receipt.from_plan(
+                plan,
+                runtime_available=False,
+                ok=False,
+                problem=(
+                    f"the program set on this connection does not exist: {cli_path}. "
+                    "Fix or remove 'program' to run Claude Desktop's own"
+                ),
+                notes=(*notes, f"claude binary: {cli_path} -- {program.why}"),
+            )
+        # Which Claude Code this will actually launch and why that one, named the
+        # way the Codex receipt names its binary. The version is the fact a user
+        # otherwise has to go and run ``claude --version`` for, and it decides
+        # real behavior: the prompt-cache TTL lever exists only from 2.1.242 (D17).
         version = self._cli_version(cli_path, plan.env)
-        notes.append(f"claude binary: {cli_path}" + (f" ({version})" if version else ""))
+        notes.append(
+            f"claude binary: {cli_path}"
+            + (f" ({version})" if version else "")
+            + f" -- {program.why}"
+        )
         notes.append(f"claude-agent-sdk {getattr(sdk, '__version__', 'unknown')}")
 
         if connection.auth_mode is AuthMode.API_KEY:
@@ -2765,6 +2840,10 @@ class AnthropicAdapter(Adapter):
         for key, value in request.options.items():
             if key == "include_partial_messages":
                 continue
+            if key == "cli_path":
+                raise CapabilityNotSupported(
+                    Runtime.ANTHROPIC_SDK.value, key, detail=_CLI_PATH_REFUSAL
+                )
             if key in _ISOLATION_KEYS:
                 # Refused, not applied: each of these would silently undo the
                 # isolation that keeps a run to what the caller sent (Fable QA,
@@ -2844,7 +2923,7 @@ class AnthropicAdapter(Adapter):
         async def drive() -> None:
             client, spawn_scrubbed = _planned_client(
                 sdk,
-                sdk.ClaudeAgentOptions(**_with_runnable_cli(sdk, options_kwargs)),
+                sdk.ClaudeAgentOptions(**_with_runnable_cli(sdk, options_kwargs, request)),
                 request.plan,
             )
             run.attach(asyncio.get_running_loop(), client)

@@ -1700,8 +1700,8 @@ class Bridge:
         """A note naming options this runtime will not read, or ``None``.
 
         Silently ignoring an unknown key is the worst behaviour available for
-        ``codex_bin`` in particular: it is the documented lever for which binary
-        actually runs, so an ignored override is indistinguishable from a
+        ``codex_bin`` in particular, when it was the lever (until 2026-11-30) for which binary
+        actually ran, so an ignored override is indistinguishable from a
         working one. Adapters that forward unknown keys to their vendor SDK
         declare no closed set and are never second-guessed here.
         """
