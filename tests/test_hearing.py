@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import io
 import wave
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -166,6 +167,18 @@ def test_the_check_sends_the_sound_as_audio_with_the_schema_and_grades_the_answe
     assert request.model == "gpt-6.3-astra"
     # One ordinary call: it is in the run log like any other.
     assert bridge.run_log.path.exists()
+
+
+def test_the_result_names_the_model_that_ran_not_only_the_one_asked_for(tmp_path):
+    """A check on the connection's default reports that default, off the receipt."""
+    conn = replace(_connection_for(Runtime.OPENAI_SDK), model="gpt-6.3-astra")
+    bridge, fake = _bridge(tmp_path, conn, RIGHT)
+    result = check_hearing(bridge, "api")
+    assert fake.requests[0].model == "gpt-6.3-astra"
+    assert result.model == "gpt-6.3-astra"
+    # Nothing named anywhere: the runtime's own default ran, and None says so.
+    bridge, _ = _bridge(tmp_path / "b", _connection_for(Runtime.OPENAI_SDK), RIGHT)
+    assert check_hearing(bridge, "api").model is None
 
 
 def test_a_wrong_answer_and_a_no_audio_answer_come_back_as_results(tmp_path):

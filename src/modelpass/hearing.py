@@ -156,6 +156,8 @@ class HearingResult:
     ``"no-audio"`` when the model said no audio reached it, and ``"failed"``
     otherwise. ``answers`` is the model's structured answer, verbatim, and
     ``wrong`` names each answer that did not match, with what was expected.
+    ``model`` is the model the run used, read off its receipt (``None`` when
+    the receipt could not name one: the runtime's own default ran).
     """
 
     status: HearingStatus
@@ -242,7 +244,10 @@ def check_hearing(
         answers=answers,
         wrong=wrong,
         connection=name,
-        model=model,
+        # The model that ran, as the receipt names it: a check on the
+        # connection's default must not report None when the run knew. None
+        # only when nothing said, which means the runtime's own default ran.
+        model=answer.receipt.model or model,
         usage=usage,
     )
 

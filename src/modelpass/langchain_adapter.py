@@ -69,6 +69,8 @@ What modelpass v1 does not do, and why the caller has to care
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import logging
 import uuid
@@ -80,6 +82,7 @@ from .errors import SubpassError
 from .runtimes import Runtime
 from .schema import to_openai_strict
 from .types import (
+    AudioBlock,
     ContentBlock,
     DocumentBlock,
     FailoverEvent,
@@ -243,6 +246,96 @@ class SubpassQuotaExhaustedError(SubpassRunError):
     """
 
 
+def _names_audio(part: Any) -> bool:
+    """Whether a content part is audio by its ``type``, however it is spelled.
+
+    ``audio``, ``input_audio``, ``audio_url`` and anything else whose type
+    names audio. Deliberately broad: a part this says yes to is converted
+    exactly or refused, never joined into nothing (2026-12-14).
+    """
+    if isinstance(part, AudioBlock):
+        return True
+    kind = part.get("type") if isinstance(part, Mapping) else None
+    return isinstance(kind, str) and "audio" in kind.lower()
+
+
+#: LangChain's own audio part, both spellings, and the keys each may carry.
+#: Read off langchain-core 1.3.2 on 2026-12-14: ``AudioContentBlock`` in
+#: ``messages/content.py`` (v1: ``base64`` + ``mime_type``, ``id`` being the
+#: block's own identifier) and the v0 translator in
+#: ``messages/block_translators/langchain_v0.py`` (``source_type: "base64"`` +
+#: ``data`` + ``mime_type``). Any other key -- ``url``, ``file_id``,
+#: ``extras``, a v0 ``source_type`` of ``url`` or ``id`` -- names something
+#: modelpass cannot carry, and is refused rather than read past.
+_LC_AUDIO_V1_KEYS = frozenset({"type", "id", "base64", "mime_type"})
+_LC_AUDIO_V0_KEYS = frozenset({"type", "source_type", "data", "mime_type"})
+
+
+def _b64(value: Any, what: str) -> bytes:
+    if not isinstance(value, str):
+        raise ValueError(f"{what} must be a base64 string, got {type(value).__name__}")
+    try:
+        return base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError(f"{what} is not valid base64") from None
+
+
+def _audio_block(part: Mapping[str, Any]) -> AudioBlock:
+    """An audio-typed LangChain content part as an :class:`AudioBlock`, or a refusal.
+
+    Four spellings convert, each exactly:
+
+    * modelpass's own ``{"type": "audio", "source": {"type": "base64", ...}}``
+      (:meth:`AudioBlock.to_dict`), through :meth:`AudioBlock.coerce`;
+    * LangChain v1 ``{"type": "audio", "base64": ..., "mime_type": ...}``;
+    * LangChain v0 ``{"type": "audio", "source_type": "base64", "data": ...,
+      "mime_type": ...}``;
+    * OpenAI's ``{"type": "input_audio", "input_audio": {"data": ...,
+      "format": ...}}``, whose type is ``audio/<format>`` -- the mapping
+      langchain-core 1.3.2's own OpenAI translator uses (read 2026-12-14).
+
+    Everything else that names audio -- a URL, a file id, an ``audio_url``
+    part, extra keys -- raises ``ValueError``: modelpass has nothing to send it
+    as, and joining the text without it would answer a question about a clip
+    the model never received.
+    """
+    kind = part.get("type")
+    if kind == "audio" and "source" in part:
+        return AudioBlock.coerce(part)
+    if kind == "audio" and set(part) <= _LC_AUDIO_V1_KEYS and "base64" in part:
+        return AudioBlock(
+            data=_b64(part["base64"], "an audio part's base64"),
+            media_type=str(part.get("mime_type") or ""),
+        )
+    if (
+        kind == "audio"
+        and set(part) <= _LC_AUDIO_V0_KEYS
+        and part.get("source_type") == "base64"
+        and "data" in part
+    ):
+        return AudioBlock(
+            data=_b64(part["data"], "an audio part's data"),
+            media_type=str(part.get("mime_type") or ""),
+        )
+    if kind == "input_audio" and set(part) == {"type", "input_audio"}:
+        inner = part["input_audio"]
+        if isinstance(inner, Mapping) and set(inner) == {"data", "format"}:
+            fmt = inner["format"]
+            if isinstance(fmt, str) and fmt:
+                return AudioBlock(
+                    data=_b64(inner["data"], "an input_audio part's data"),
+                    media_type=f"audio/{fmt}",
+                )
+    raise ValueError(
+        f"modelpass cannot carry this audio content part (type {kind!r}, keys "
+        f"{sorted(str(k) for k in part)}): only base64 audio converts -- "
+        "modelpass's own AudioBlock.to_dict() shape, LangChain's audio part with "
+        "base64 and mime_type (v1) or source_type 'base64', data and mime_type "
+        "(v0), and OpenAI's input_audio with data and format. A URL, a file id or "
+        "an extra key is refused rather than dropped; pass an AudioBlock"
+    )
+
+
 def _flatten_content(content: Any) -> str:
     """Reduce LangChain message content to plain text.
 
@@ -255,11 +348,23 @@ def _flatten_content(content: Any) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        if any(isinstance(b, dict) and b.get("type") in ("document", "file") for b in content):
+        if any(
+            isinstance(b, DocumentBlock)
+            or (isinstance(b, dict) and b.get("type") in ("document", "file"))
+            for b in content
+        ):
             # Joining the text would drop the file without a word (2026-11-03).
             raise ValueError(
                 "modelpass cannot carry a document part beside a content part it has "
                 "no block for (an image, a tool-use part); send the document with "
+                "text parts only"
+            )
+        if any(_names_audio(b) for b in content):
+            # The same, for audio (2026-12-14): an audio part is never joined
+            # into nothing, whatever its type is spelled.
+            raise ValueError(
+                "modelpass cannot carry an audio part beside a content part it has "
+                "no block for (an image, a tool-use part); send the audio with "
                 "text parts only"
             )
         parts: list[str] = []
@@ -300,6 +405,10 @@ def _convert_content(content: Any) -> str | tuple[ContentBlock, ...]:
     would send the prompt without the file. Whether the connection's runtime
     takes documents is the bridge's question, and it refuses before any call
     where the answer is no.
+
+    Audio the same way (2026-12-14): a part whose type names audio becomes an
+    :class:`~modelpass.types.AudioBlock` when its spelling converts exactly
+    (:func:`_audio_block` lists them) and raises otherwise.
     """
     if isinstance(content, str):
         return content
@@ -310,8 +419,16 @@ def _convert_content(content: Any) -> str | tuple[ContentBlock, ...]:
         if isinstance(part, str):
             blocks.append(TextBlock(part))
             continue
+        if isinstance(part, (TextBlock, DocumentBlock, AudioBlock)):
+            # Already modelpass's own block: carried as it is.
+            blocks.append(part)
+            continue
         if isinstance(part, dict) and part.get("type") == "document":
             blocks.append(DocumentBlock.coerce(part))
+            continue
+        if isinstance(part, dict) and _names_audio(part):
+            # Converted exactly or refused; never left to the text join.
+            blocks.append(_audio_block(part))
             continue
         if not isinstance(part, dict) or part.get("type") != "text":
             return _flatten_content(content)

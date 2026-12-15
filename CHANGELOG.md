@@ -45,11 +45,27 @@ work landed.
   `Adapter.check_request`, which the bridge calls after the capability gates and
   before the preflight. Managed conversations refuse audio as they refuse
   documents.
+- **New keys in two serialized dicts** (2026-12-14), additive in the way
+  `documents` / `document_bytes` were: `Receipt.to_dict()` now always writes
+  `audio` and `audio_bytes` (both `0` on a call without audio), and
+  `InputSupport.to_dict()` always writes `carries_audio`. A consumer that
+  compares these dicts exactly will see the new keys.
+- **Audio through `ChatSubpass`** (2026-12-14). A LangChain content part whose
+  type names audio is converted to an `AudioBlock` when its spelling is exact --
+  modelpass's own `AudioBlock.to_dict()`, LangChain's audio part (v1 `base64` +
+  `mime_type`, v0 `source_type: "base64"` + `data` + `mime_type`), or OpenAI's
+  `input_audio` (`data` + `format`, typed `audio/<format>`) -- and refused with
+  a `ValueError` otherwise (a URL, a file id, `audio_url`, extra keys). An audio
+  part beside a part modelpass has no block for (an image) is refused too. Before
+  this fix, which landed before any release, such parts were joined away with
+  the text. `AudioBlock` and `DocumentBlock` objects placed in a LangChain
+  content list are carried as they are.
 - **A hearing check** (2026-12-14): `modelpass.hearing` (`check_hearing`,
   `HearingResult`, `hearing_test_sound`, `grade_hearing`, `HEARING_SCHEMA`) and
   `modelpass hearing NAME [--model M]` send a 12-second non-speech test sound
   and grade the answer `passed`, `failed` or `no-audio`. Spends one call, never
-  runs unless asked.
+  runs unless asked. `HearingResult.model` is the model the run used, read off
+  its receipt.
 - **`program` on a connection** (2026-11-30; config key `program`,
   `--program PATH` at `modelpass connect`, `program=` on
   `manage.plan_connection`): an advanced setting that locks an `anthropic-sdk`
