@@ -139,7 +139,7 @@ What each argument promises:
 
 | Argument | Contract |
 | --- | --- |
-| `message` | The new user turn. Required. A string, or a sequence of content blocks: `TextBlock`, and on `anthropic-api`, `openai-api` and `google-api` `DocumentBlock` (a file; §2.0a, §2.0b, §2.0d, §2.2). A document on any other runtime is refused with `CapabilityNotSupported` before preflight, never flattened or dropped. |
+| `message` | The new user turn. Required. A string, or a sequence of content blocks: `TextBlock`, and on `anthropic-api`, `openai-api` and `google-api` `DocumentBlock` (a file; §2.0a, §2.0b, §2.0d, §2.2). A document on any other runtime is refused with `CapabilityNotSupported` before preflight, never flattened or dropped. On `openai-sdk` (default app-server transport) also `AudioBlock` (an audio file, §2.2, 2026-12-14); audio anywhere else is refused the same way. |
 | `history` | `Message` objects or `{"role": ..., "content": ...}` dicts, in the order given, ahead of `message`. Omitting it is the single-shot case. A document may appear in a user turn only; in an assistant turn it is a `ValueError`. |
 | `system_prompt` | The front of the cached prefix. **Keep it here rather than concatenating it into `message`** — that is the difference between every call after the first reading from cache and every call paying full price. Absent means the runtime's *minimal* prompt, which is a decision (D22): modelpass writes no prompt of its own. |
 | `model` | The model to ask for. The receipt names what was resolved. |
@@ -1680,6 +1680,7 @@ any cell is `bridge.registry.note(runtime, capability)`.
 | `sampling_controls` | **unsupported** | **unsupported** |
 | `max_output_tokens` | **unsupported** | **unsupported** |
 | `document_input` | **unsupported** | **unsupported** |
+| `audio_input` | **unsupported** | **supported** (app-server; exec opt-out narrows it) |
 
 **The four API runtimes are not reproduced here**, because one of the four rows
 is `unverified` by construction and a table of `unverified` would read as a
@@ -1730,6 +1731,49 @@ On `openai-sdk` the refusal also has nothing to build on yet. Codex's input type
 have no file item, so a PDF has no route through a ChatGPT subscription; the
 evidence is in §2.2a and the request is
 [openai/codex#1797](https://github.com/openai/codex/issues/1797).
+
+`audio_input` is the 2026-12-14 cell: can a call carry an audio file (an
+`AudioBlock`) to the model. It is `supported` on `openai-sdk` only, on the
+default app-server transport, and a checked `unsupported` on every other row —
+modelpass's own adapters have no audio channel there and refuse the block before
+anything is sent. Nothing is known live about audio on `openai-api`
+(`input_audio`), `google-api` or the two Anthropic runtimes, and the cells claim
+nothing about those vendors. `options={"transport": "exec"}` makes it
+`unsupported` for that request: exec takes one prompt string.
+
+What `openai-sdk` does with an `AudioBlock`, and what it refuses:
+
+* **The protocol takes a path, the block holds bytes.** Each block in the
+  message being sent is written unaltered to a private temporary folder
+  (`modelpass-audio-*/audio-<n>.wav`) and sent as a `localAudio` item on
+  `turn/start`, in block order relative to the text. The folder is removed when
+  the run ends: on success, on an error, on a cancel or an abandoned stream. The
+  names are neutral because the model sees the path; `title` is not sent.
+* **Current message only.** History on this transport is `thread/inject_items`
+  or, when a build refuses that, a labelled text transcript. Neither has a
+  driven audio shape, so audio in an earlier turn of `history=` is refused with
+  `CapabilityNotSupported` rather than replayed without it.
+* **Size.** Codex forwards the file as a base64 `data:` URL, and the vendor
+  refused one of 59,289,682 characters against a 52,428,800-character maximum
+  (2026-12-14). A block whose data URL would be longer is refused before the
+  turn with `AudioTooLarge` (a `CapabilityNotSupported`, with `limit` and
+  `size`). modelpass never resamples, re-encodes or trims to fit.
+* **Type.** Codex learns the type from the file suffix, so a media type with no
+  known suffix is refused. Only WAV has been driven (24-bit/48 kHz stereo and
+  16-bit mono).
+* **Records.** The receipt counts `audio` and `audio_bytes`; nothing modelpass
+  writes carries the bytes; a managed conversation refuses audio.
+  `InputSupport.carries_audio` says whether a connection's runtime carries it.
+
+A route that accepts a file is not proof the model heard it.
+`modelpass.hearing.check_hearing(bridge, connection, model=...)`, or
+`modelpass hearing NAME --model MODEL`, sends a 12-second non-speech test sound
+(rising notes, a thump alone, falling notes over the thump), asks five questions
+against a strict schema and returns `passed`, `failed` or `no-audio`. **It
+spends one call** and never runs unless called; the call lands in the run log.
+It is a command of its own rather than part of `modelpass verify`, because the
+only capability record `verify` writes (`verifiedCapabilities`) is read for
+`openai-compatible` alone.
 
 `sampling_controls` and `max_output_tokens` are the R5 cells, added 2026-09-13
 and filled by ticket 1.7 — see §2.3. `cache_automatic` is the 2026-09-21 cell —
@@ -1818,6 +1862,7 @@ travels with the install.
 | 2026-11-03 | `document_input` | `anthropic` 0.97.0 typed surface (`DocumentBlockParam`, `Base64PDFSourceParam`), installed; `tests/test_document_blocks.py::test_anthropic_api_sends_the_document_block_with_its_cache_control_in_order` against a fake client | `supported` on `anthropic-api`; a checked `unsupported` on the other seven rows, which render content as text and refuse a document before preflight. Live half: `tests/live/test_anthropic_api_live.py::test_one_pdf_document_question`, owner-run |
 | 2026-11-04 | `document_input` | `openai` 2.32.0 (`ResponseInputFileParam`) and `google-genai` 1.73.1 (`Part`, `Blob`) typed surfaces, installed; `tests/test_document_blocks_api.py`, with no client involved | `supported` on `openai-api` and `google-api`, offline evidence only. No live test exists for either yet |
 | 2026-11-04 | `input_support` | `anthropic` 0.97.0 (`ModelInfo.capabilities`, `ModelCapabilities`); `openai-codex` 0.154.0 generated `Model.input_modalities`; `model/list` driven live on codex 0.154.0, token-free, every listed model answering `['text', 'image']`; `openai` 2.32.0 and `google-genai` 1.73.1 `Model`, which have no such field; `tests/test_document_blocks_api.py` | Query on two rows, send-time refusal on the other two. No file has been sent to any vendor yet |
+| 2026-12-14 | `audio_input` | `codex app-server generate-json-schema` from `codex-cli` 0.177.3 (the Codex desktop app's program, OpenAI.Codex 26.1209.4107.0): `UserInput` in `v2/TurnStartParams.json` has `audio` (`url` or `fileId`) and `localAudio` (`path`), without `--experimental` (excerpt: `tests/fixtures/appserver/user-input-schema-0.177.3-2026-12-14.json`). Driven live the same day on that build, connection `openai-sub`, model `gpt-6.3-astra`, through a monkeypatched turn input: a non-speech test sound, music passages, two to five clips in one turn and a whole 3:51 song were described correctly; 24-bit/48 kHz stereo and 16-bit mono WAV both worked; `outputSchema` worked beside audio; about 500-800 input tokens for 8-27 s, about 5,000 for 3:51; a 59,289,682-character data URL was refused against a 52,428,800 maximum. `tests/test_audio_blocks.py` holds the shipped code against the schema excerpt and a scripted app-server | `supported` on `openai-sdk` (app-server), on a surface the vendor ships but does not document; a checked `unsupported` on the other seven rows. The shipped code has not been driven live yet: `tests/live/test_hearing_live.py`, owner-run |
 | 2026-11-04 | `document_input` on `openai-sdk` | `UserInput` and `ContentItem` in `codex-rs/protocol` on `openai/codex` main (latest release `rust-v0.166.0`); the `codex` 0.154.0 binary, which contains no `input_file` string; a third-party report on `openai/codex#1797` that `thread/inject_items` rejects `input_file` locally | Stays a checked `unsupported`. The route is closed in the Codex client. Revisit when `#1797` lands |
 
 A code review on 2026-11-13 changed behaviour on every runtime and moved no cell.

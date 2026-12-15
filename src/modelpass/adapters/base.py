@@ -101,6 +101,7 @@ from ..runtimes import Runtime
 from ..tools import ToolDef
 from ..types import (
     AgentEvent,
+    AudioBlock,
     ContentBlock,
     DocumentBlock,
     Message,
@@ -127,6 +128,7 @@ __all__ = [
     "document_rejection",
     "interrupt_client",
     "native_run",
+    "refuse_audio",
     "refuse_documents",
     "run_canceller",
     "threaded_run",
@@ -156,6 +158,28 @@ def refuse_documents(runtime: Runtime, items: Iterable[Any]) -> None:
                 "unsupported",
                 "this adapter renders message content as text and cannot carry a "
                 "document; it refused rather than send the prompt without it",
+            )
+
+
+def refuse_audio(runtime: Runtime, items: Iterable[Any]) -> None:
+    """Refuse an audio block an adapter with no audio channel was about to lose.
+
+    The same second lock as :func:`refuse_documents`, for
+    :class:`~modelpass.types.AudioBlock` (2026-12-14). The bridge refuses a call
+    carrying audio on any runtime whose ``audio_input`` cell is not
+    ``supported``; this is for an adapter reached by any other door. Its own
+    function rather than a widening of :func:`refuse_documents`, because that
+    refusal names ``document_input`` and a consumer may already match on it.
+    ``items`` may be messages or blocks; the first audio block found raises.
+    """
+    for item in items:
+        if isinstance(item, AudioBlock) or (isinstance(item, Message) and item.audio):
+            raise CapabilityNotSupported(
+                str(runtime),
+                str(Capability.AUDIO_INPUT),
+                "unsupported",
+                "this adapter has no audio channel and cannot carry an audio "
+                "block; it refused rather than send the prompt without it",
             )
 
 
@@ -372,6 +396,11 @@ class RunRequest:
     def documents(self) -> tuple[DocumentBlock, ...]:
         """Every document this run carries, in message order (2026-11-03)."""
         return tuple(d for m in self.messages for d in m.documents)
+
+    @property
+    def audio(self) -> tuple[AudioBlock, ...]:
+        """Every audio block this run carries, in message order (2026-12-14)."""
+        return tuple(a for m in self.messages for a in m.audio)
 
     @property
     def cache_breakpoints(self) -> int:
@@ -817,6 +846,20 @@ class Adapter(abc.ABC):
         """
         del request
         return None
+
+    def check_request(self, request: RunRequest) -> None:
+        """Refuse a request this adapter can tell is unsendable, before preflight.
+
+        The capability gates answer "can this runtime do X at all". Some
+        refusals need the request itself -- an audio block bigger than the
+        route takes, or audio somewhere the route has no place for it -- and
+        this is where an adapter says so (2026-12-14). The bridge calls it after
+        the gates and before the preflight, so a refusal here costs nothing and
+        leaves nothing in the run log. Must not spend, launch or touch the
+        network; raises :class:`~modelpass.errors.CapabilityNotSupported` (or a
+        subclass) or returns. The default has nothing to say.
+        """
+        del request
 
     @abc.abstractmethod
     def run(self, request: RunRequest) -> Iterator[AgentEvent]:

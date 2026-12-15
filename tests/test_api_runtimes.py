@@ -279,8 +279,15 @@ def test_an_api_runtime_takes_a_key_and_not_a_subscription(runtime):
 #:
 #: ``document_input`` joins it on every row but ``anthropic-api`` (2026-11-03):
 #: a checked absence in modelpass's own adapters, which render content as text.
+#: ``audio_input`` is a checked absence on every API row (2026-12-14): no API
+#: adapter has an audio channel, and each refuses an AudioBlock before sending
+#: (tests/test_audio_blocks.py).
 EXPECTED_UNSUPPORTED_BY_RUNTIME = {
-    Runtime.OPENAI_API: {Capability.CACHE_BREAKPOINTS, Capability.DOCUMENT_INPUT},
+    Runtime.OPENAI_API: {
+        Capability.CACHE_BREAKPOINTS,
+        Capability.DOCUMENT_INPUT,
+        Capability.AUDIO_INPUT,
+    },
     # The six native-web cells join it here (2026-11-18): the adapter sends no
     # web tool on this shape and ``web=`` is refused before anything is sent
     # (tests/test_web.py::test_explicit_unsupported_controls_refuse), so these
@@ -288,6 +295,7 @@ EXPECTED_UNSUPPORTED_BY_RUNTIME = {
     Runtime.OPENAI_COMPATIBLE: {
         Capability.CACHE_BREAKPOINTS,
         Capability.DOCUMENT_INPUT,
+        Capability.AUDIO_INPUT,
         Capability.WEB_SEARCH,
         Capability.WEB_FETCH,
         Capability.WEB_CITATIONS,
@@ -295,7 +303,11 @@ EXPECTED_UNSUPPORTED_BY_RUNTIME = {
         Capability.WEB_DOMAINS,
         Capability.RESEARCH_JOBS,
     },
-    Runtime.GOOGLE_API: {Capability.CACHE_BREAKPOINTS, Capability.DOCUMENT_INPUT},
+    Runtime.GOOGLE_API: {
+        Capability.CACHE_BREAKPOINTS,
+        Capability.DOCUMENT_INPUT,
+        Capability.AUDIO_INPUT,
+    },
 }
 
 

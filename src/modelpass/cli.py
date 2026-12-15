@@ -14,6 +14,8 @@ each doing one thing:
 * ``modelpass bench`` -- serve the same facts as a local page, plus a playground
   that runs a real call and shows the whole event stream (needs
   ``pip install modelpass[bench]``).
+* ``modelpass hearing`` -- send a 12-second test sound and grade whether the
+  model heard it. Spends one call; never run on anyone's behalf.
 
 Three rules this module holds to:
 
@@ -314,6 +316,23 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     )
     verify.add_argument("name", help="account profile or connection to verify")
 
+    hearing = subcommands.add_parser(
+        "hearing",
+        help="send a 12 s test sound and check the model heard it (SPENDS one call)",
+        description=(
+            "Sends modelpass's 12-second non-speech test sound (rising notes, a "
+            "thump alone, falling notes over the thump) to the model through this "
+            "connection, asks five questions with a strict schema, and grades the "
+            "answers: passed, failed or no-audio. SPENDS one call -- about 500-800 "
+            "input tokens on openai-sdk when measured on 2026-12-14. Only runtimes "
+            "whose audio_input cell is supported can carry the sound; others are "
+            "refused before anything is sent. The call is in the run log like any "
+            "other; nothing is written to the connection."
+        ),
+    )
+    hearing.add_argument("name", help="connection to check")
+    hearing.add_argument("--model", help="model to ask (default: the connection's)")
+
     rename = subcommands.add_parser(
         "rename",
         help="give a connection a new name, moving its secret entry with it",
@@ -463,6 +482,8 @@ def main(
             return _bench(args, active, stdout)
         if args.command == "verify":
             return _verify(args.name, active, stdout)
+        if args.command == "hearing":
+            return _hearing(args.name, args.model, active, stdout)
         if args.command == "rename":
             return _rename(args.old, args.new, active, stdout)
         if args.command == "remove":
@@ -920,6 +941,35 @@ def _verify_capabilities(connection: Connection, bridge: Bridge, out: IO[str]) -
         file=out,
     )
     return EXIT_OK
+
+
+def _hearing(name: str, model: str | None, bridge: Bridge, out: IO[str]) -> int:
+    """Send the test sound, print the graded answers, exit 0 only on a pass.
+
+    A subcommand of its own rather than a ``verify`` flag: ``verify`` writes
+    what it finds onto the connection, and the one place it writes capability
+    findings (``verifiedCapabilities``) is refined into the capability table and
+    is read for ``openai-compatible`` only, by design. A hearing result is one
+    model's answer on one day; it goes in the run log with the call, and here.
+    """
+    from .hearing import check_hearing
+
+    connection = bridge.connection(name)
+    print(f"Hearing check on {connection.display_name!r}", file=out)
+    print(
+        "  One call carrying a 12-second test sound, with a structured answer.\n"
+        "  This spends: about 500-800 input tokens on openai-sdk (2026-12-14).\n",
+        file=out,
+    )
+    result = check_hearing(bridge, connection, model=model)
+    for key, value in result.answers.items():
+        print(f"  {key:<34} {value!r}", file=out)
+    for line in result.wrong:
+        _print_field("wrong", line, out)
+    if result.usage:
+        _print_field("usage", ", ".join(f"{k}={v}" for k, v in result.usage.items()), out)
+    print(f"\n  status       {result.status}", file=out)
+    return EXIT_OK if result.passed else EXIT_FAILED
 
 
 def _print_guard_advice(alias: str, name: str, store: ConnectionStore, out: IO[str]) -> None:

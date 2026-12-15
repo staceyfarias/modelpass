@@ -1546,6 +1546,51 @@ support.inputs         # ("text", "image", "pdf"), as the vendor reported them
 `openai-sdk`, `inputs` can list `image` while `carries_files` is `False`: the
 model takes images, but modelpass has no channel for a file on that runtime yet.
 
+## Audio
+
+On `openai-sdk` (the Codex app-server transport, the default), a user message
+can carry an audio file as an `AudioBlock`. The model hears it beside the text:
+
+```python
+from modelpass import AudioBlock, TextBlock
+
+clip = AudioBlock.from_path("chorus.wav")
+answer = bridge.ask("openai-sub", [TextBlock("What changes in the second half?"), clip])
+print(answer.text, answer.receipt.audio, answer.receipt.audio_bytes)
+```
+
+* **One runtime.** `audio_input` is `supported` on `openai-sdk` only, driven live
+  on 2026-12-14 with `gpt-6.3-astra` on a protocol item Codex ships but does not
+  document. Everywhere else, and on `openai-sdk` with
+  `options={"transport": "exec"}`, a call carrying audio raises
+  `CapabilityNotSupported` before anything is sent. Nothing is known yet about
+  audio on `openai-api`, `google-api` or the Anthropic runtimes.
+* **modelpass does not alter audio.** The bytes are written unchanged to a
+  temporary file for the length of the run (the protocol takes a path) and the
+  file is removed when the run ends. Only WAV has been driven.
+* **Size limit.** A file whose base64 form passes 52,428,800 characters (about
+  39 MB) is refused before the turn with `AudioTooLarge`, which states the limit
+  and the size. The vendor refuses such a file anyway.
+* **The message being sent only.** Audio in an earlier turn of `history=` is
+  refused; send it again in the current message.
+* **User turns only, and no text.** Audio in `system_prompt=` or an assistant
+  turn is a `ValueError`. `Message.text` and `flat_text` carry no audio; read it
+  with `Message.audio`. `title` names the clip for your records and is not sent.
+* **Records.** The receipt counts audio and bytes, `repr(block)` shows title, size
+  and SHA-256, and a managed conversation refuses audio.
+  `bridge.input_support(name).carries_audio` says whether a connection carries it.
+
+To check that a model actually hears what this connection sends, run the
+hearing check. It sends a 12-second test sound, asks five questions with a strict
+schema and reports `passed`, `failed` or `no-audio`. **It spends one call**
+(about 500-800 input tokens on `openai-sdk`) and runs only when you ask:
+
+```
+modelpass hearing openai-sub --model gpt-6.3-astra
+```
+
+or `modelpass.check_hearing(bridge, "openai-sub", model="gpt-6.3-astra")`.
+
 ## Sampling controls
 
 `temperature`, `top_p`, `top_k`, `max_output_tokens` and `reasoning_effort` are

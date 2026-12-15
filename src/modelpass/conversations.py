@@ -269,6 +269,14 @@ class ConversationStore:
                 "stored to be replayed, and modelpass does not write document "
                 "bytes to disk. Send documents with Bridge.chat/ask instead"
             )
+        if any(m.audio for m in seeded):
+            # The same reason, for audio (2026-12-14): replaying it would mean
+            # writing the file into the store.
+            raise ConversationError(
+                "A managed conversation cannot hold audio: its history is stored "
+                "to be replayed, and modelpass does not write audio bytes to disk "
+                "for a record. Send audio with Bridge.chat/ask instead"
+            )
         seeds = [m.to_dict() for m in seeded]
         if any(m["role"] == "system" for m in seeds):
             raise ConversationError("Use system_prompt for instructions, not seed_history")

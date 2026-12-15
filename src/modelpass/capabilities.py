@@ -209,6 +209,12 @@ class Capability(StrEnum):
     #: :meth:`Bridge.chat <modelpass.bridge.Bridge.chat>` raises
     #: :class:`~modelpass.errors.CapabilityNotSupported` before any network.
     DOCUMENT_INPUT = "document_input"
+    #: Can a call carry an audio file -- an :class:`~modelpass.types.AudioBlock`
+    #: in a user message -- to the model (2026-12-14)? The same kind of question
+    #: as DOCUMENT_INPUT and refused the same way: ``unsupported`` is a refusal
+    #: before the call, never a drop. It says whether *modelpass* puts the file
+    #: on this runtime's wire, not whether a model can make sense of it.
+    AUDIO_INPUT = "audio_input"
 
 
 class Support(StrEnum):
@@ -709,6 +715,60 @@ STATIC_TABLE[Runtime.ANTHROPIC_API][Capability.DOCUMENT_INPUT] = Support.SUPPORT
 STATIC_TABLE[Runtime.OPENAI_API][Capability.DOCUMENT_INPUT] = Support.SUPPORTED
 STATIC_TABLE[Runtime.GOOGLE_API][Capability.DOCUMENT_INPUT] = Support.SUPPORTED
 
+#: Audio input (2026-12-14). One ``supported`` cell, ``openai-sdk``, and every
+#: other one a checked ``unsupported`` in the same sense as ``document_input``:
+#: what was read is modelpass's own adapter, which on those rows has no audio
+#: channel and refuses an AudioBlock rather than drop it. Nothing is known live
+#: about audio on ``openai-api`` (``input_audio``), ``google-api`` or either
+#: Anthropic runtime, and the notes say that rather than guess.
+for _runtime in STATIC_TABLE:
+    STATIC_TABLE[_runtime][Capability.AUDIO_INPUT] = Support.UNSUPPORTED
+#: ``openai-sdk``: driven live on 2026-12-14 through the app-server transport's
+#: ``localAudio`` input item. Its note names the drive, the schema read and the
+#: offline tests. The exec transport narrows it back (OpenAIAdapter._EXEC_SUPPORT).
+STATIC_TABLE[Runtime.OPENAI_SDK][Capability.AUDIO_INPUT] = Support.SUPPORTED
+
+#: The note every runtime without an audio channel carries for ``audio_input``.
+_AUDIO_UNSUPPORTED_NOTE = (
+    "unsupported (2026-12-14), a checked absence in modelpass rather than a claim "
+    "about the vendor: this runtime's adapter has no audio channel -- it renders "
+    "text, and documents where document_input says so -- so an AudioBlock could "
+    "only be dropped. A call carrying one is refused before anything is sent, "
+    "never flattened, never dropped (tests/test_audio_blocks.py::test_a_runtime_"
+    "with_no_audio_channel_refuses_before_any_network). Nobody has driven audio "
+    "through this vendor via modelpass, so whether the vendor takes it is not "
+    "known here. Use an openai-sdk connection on its default transport for audio"
+)
+
+#: ``openai-sdk``. Supported on the strength of a live drive and a read of the
+#: protocol the shipped binary generates, the same pair ``tools_in_process``
+#: moved on; the vendor documents neither the item nor a format list.
+_CODEX_AUDIO_NOTE = (
+    "**supported (2026-12-14)** on the default app-server transport, on a protocol "
+    "surface the vendor ships but does not document. Read 2026-12-14: 'codex "
+    "app-server generate-json-schema' from codex-cli 0.177.3 (the desktop app's "
+    "program, OpenAI.Codex 26.1209.4107.0) lists UserInput variants 'audio' "
+    "(url or fileId) and 'localAudio' (path) in v2/TurnStartParams.json, without "
+    "--experimental; the excerpt is tests/fixtures/appserver/user-input-schema-"
+    "0.177.3-2026-12-14.json. Driven live 2026-12-14 on that build through an "
+    "openai-sdk subscription connection, model gpt-6.3-astra: a localAudio item "
+    "beside the text was heard correctly for a non-speech test sound, for music "
+    "passages, for two to five clips in one turn, and for a whole 3:51 song; "
+    "24-bit/48 kHz stereo and 16-bit mono WAV both worked, and outputSchema "
+    "worked beside audio. About 500-800 input tokens for 8-27 s, about 5,000 for "
+    "3:51. Only WAV was driven. What modelpass does: each AudioBlock is written "
+    "unaltered to a run-scoped temporary file under a neutral name and sent as a "
+    "localAudio item in block order (tests/test_audio_blocks.py::test_the_app_"
+    "server_turn_carries_local_audio_items_in_block_order); the file is removed "
+    "when the run ends. Codex forwards the file as a base64 data URL and the "
+    "vendor refused one of 59,289,682 characters against a 52,428,800 maximum, so "
+    "a larger block is refused before the turn (AudioTooLarge). Audio is carried "
+    "in the message being sent now only; a history turn carrying audio is "
+    "refused. **Narrowed by the exec opt-out**: 'codex exec' takes one prompt "
+    "string, so options={'transport': 'exec'} makes this unsupported for that "
+    "request. Re-verify per Codex release"
+)
+
 #: The note every runtime without a document channel carries for ``document_input``.
 _DOCUMENT_UNSUPPORTED_NOTE = (
     "unsupported (2026-11-03), a checked absence in modelpass rather than a claim "
@@ -734,6 +794,11 @@ _CODEX_DOCUMENT_NOTE = (
 
 #: Why a given cell says what it says, where the reason is not obvious.
 NOTES: dict[tuple[Runtime, Capability], str] = {
+    (Runtime.OPENAI_SDK, Capability.AUDIO_INPUT): _CODEX_AUDIO_NOTE,
+    **{
+        (_runtime, Capability.AUDIO_INPUT): _AUDIO_UNSUPPORTED_NOTE
+        for _runtime in (Runtime.ANTHROPIC_SDK, Runtime.GOOGLE_CLI, Runtime.GOOGLE_SDK)
+    },
     (Runtime.ANTHROPIC_SDK, Capability.DOCUMENT_INPUT): _DOCUMENT_UNSUPPORTED_NOTE,
     (Runtime.OPENAI_SDK, Capability.DOCUMENT_INPUT): _CODEX_DOCUMENT_NOTE,
     (Runtime.GOOGLE_CLI, Capability.DOCUMENT_INPUT): _DOCUMENT_UNSUPPORTED_NOTE,
@@ -1424,6 +1489,7 @@ _API_RUNTIME_NOTES: dict[tuple[Runtime, Capability], str] = {
         "neither does cache_control. No live call has been made"
     ),
     (Runtime.OPENAI_COMPATIBLE, Capability.DOCUMENT_INPUT): _DOCUMENT_UNSUPPORTED_NOTE,
+    **{(_r, Capability.AUDIO_INPUT): _AUDIO_UNSUPPORTED_NOTE for _r in API_RUNTIMES},
     (Runtime.ANTHROPIC_API, Capability.CACHE_AUTOMATIC): (
         "**unverified, and never consulted, 2026-09-21.** CACHE_BREAKPOINTS is "
         "'supported' on this row -- ticket 1.6 moved it on 2026-09-13 with the "

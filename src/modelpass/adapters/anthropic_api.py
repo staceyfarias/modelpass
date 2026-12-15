@@ -143,6 +143,7 @@ from .base import (
     document_rejection,
     interrupt_client,
     native_run,
+    refuse_audio,
 )
 
 __all__ = ["SDK_VERSION_READ", "AnthropicAPIAdapter", "token_usage"]
@@ -254,6 +255,9 @@ def block_param(block: ContentBlock) -> dict[str, Any]:
 
 def conversation_param(request: RunRequest) -> list[dict[str, Any]]:
     """The ``messages=`` array: one entry per non-system turn, blocks and all."""
+    # No audio channel on this runtime (2026-12-14): refused rather than sent as
+    # a block the SDK does not type.
+    refuse_audio(Runtime.ANTHROPIC_API, request.messages)
     return [
         {"role": role, "content": [block_param(block) for block in blocks]}
         for role, blocks in request.conversation_blocks

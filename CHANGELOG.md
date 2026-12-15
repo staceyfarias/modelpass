@@ -29,6 +29,27 @@ work landed.
 
 ### Added
 
+- **Audio input on `openai-sdk`** (2026-12-14). `AudioBlock` is a new content
+  block (raw `data`, `media_type` defaulting to `audio/wav`, `title`,
+  `from_path`, `coerce`/`to_dict` with `type: "audio"`, `summary()`), user
+  messages only, a sibling of `DocumentBlock` rather than a kind of one.
+  `Capability.AUDIO_INPUT` (`audio_input`) is `supported` on `openai-sdk`'s
+  app-server transport, where each block is written unaltered to a run-scoped
+  temporary file and sent as a `localAudio` item in block order, and a checked
+  `unsupported` everywhere else, refused before anything is sent. Audio in a
+  history turn is refused. `AudioTooLarge` (a `CapabilityNotSupported`) refuses
+  a block whose base64 data URL would pass the vendor's observed 52,428,800
+  characters (`modelpass.adapters.openai.APP_SERVER_AUDIO_DATA_URL_LIMIT`).
+  `Message.audio`, `RunRequest.audio`, `Receipt.audio` / `audio_bytes`,
+  `InputSupport.carries_audio` and `adapters.base.refuse_audio` are new, as is
+  `Adapter.check_request`, which the bridge calls after the capability gates and
+  before the preflight. Managed conversations refuse audio as they refuse
+  documents.
+- **A hearing check** (2026-12-14): `modelpass.hearing` (`check_hearing`,
+  `HearingResult`, `hearing_test_sound`, `grade_hearing`, `HEARING_SCHEMA`) and
+  `modelpass hearing NAME [--model M]` send a 12-second non-speech test sound
+  and grade the answer `passed`, `failed` or `no-audio`. Spends one call, never
+  runs unless asked.
 - **`program` on a connection** (2026-11-30; config key `program`,
   `--program PATH` at `modelpass connect`, `program=` on
   `manage.plan_connection`): an advanced setting that locks an `anthropic-sdk`

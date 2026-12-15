@@ -152,6 +152,7 @@ from .base import (
     document_rejection,
     interrupt_client,
     native_run,
+    refuse_audio,
     refuse_documents,
 )
 
@@ -290,6 +291,7 @@ def flatten(
     # instead; this lock is for every string-only field and for the runtimes
     # that share this function.
     refuse_documents(runtime, blocks)
+    refuse_audio(runtime, blocks)
     return "\n\n".join(
         block.text for block in blocks if isinstance(block, TextBlock) and block.text
     )
@@ -317,6 +319,8 @@ def turn_parts(blocks: Sequence[ContentBlock]) -> list[dict[str, Any]]:
     1.73.1 raises on ``Blob.display_name`` for the Gemini API (read 2026-11-04).
     A turn with no document is unchanged.
     """
+    # No audio channel here (2026-12-14): refused, never skipped by the loop below.
+    refuse_audio(Runtime.GOOGLE_API, blocks)
     if not any(isinstance(block, DocumentBlock) for block in blocks):
         return [{"text": flatten(blocks)}]
     parts: list[dict[str, Any]] = []

@@ -16,6 +16,7 @@ from typing import Any, Self
 __all__ = [
     "AdapterFailed",
     "AdapterNotImplemented",
+    "AudioTooLarge",
     "AuthModeMismatch",
     "CapabilityNotSupported",
     "ConfigError",
@@ -575,6 +576,32 @@ class DocumentRejected(CapabilityNotSupported):
         super().__init__(runtime, capability, support, detail)
         self.media_types = media_types
         self.status_code = status_code
+
+
+class AudioTooLarge(CapabilityNotSupported):
+    """An :class:`~modelpass.types.AudioBlock` is bigger than its route takes (2026-12-14).
+
+    Raised **before anything is sent**: the size is a fact about the bytes in
+    hand and the route's own ceiling, so finding it out must not cost a turn.
+    ``limit`` and ``size`` are in the unit the ceiling is stated in, which for
+    ``openai-sdk`` is characters of the base64 ``data:`` URL the route builds
+    from the file. modelpass does not shorten, resample or re-encode audio to
+    fit; the caller decides what to send instead.
+    """
+
+    def __init__(
+        self,
+        runtime: str,
+        capability: str,
+        support: str = "too large",
+        detail: str = "",
+        *,
+        limit: int = 0,
+        size: int = 0,
+    ) -> None:
+        super().__init__(runtime, capability, support, detail)
+        self.limit = limit
+        self.size = size
 
 
 class RuntimeNotAvailable(SubpassError):

@@ -1089,6 +1089,10 @@ class Receipt:
     #: Counts only: a receipt is not where a document's title or hash belongs.
     documents: int = 0
     document_bytes: int = 0
+    #: How many :class:`~modelpass.types.AudioBlock` this call carries and their
+    #: total size in bytes of the files (2026-12-14). Counts only, as above.
+    audio: int = 0
+    audio_bytes: int = 0
     #: What the connection's ``promptCache`` asked for, and how this runtime
     #: meets it (2026-09-21). Both ``None`` on a connection that stated nothing,
     #: except on ``anthropic-api``, where modelpass caches by default: there the
@@ -1397,6 +1401,8 @@ class Receipt:
             "cache_breakpoints_honoured": self.cache_breakpoints_honoured,
             "documents": self.documents,
             "document_bytes": self.document_bytes,
+            "audio": self.audio,
+            "audio_bytes": self.audio_bytes,
             "prompt_cache_requested": self.prompt_cache_requested,
             "prompt_cache_disposition": self.prompt_cache_disposition,
             "reasoning_requested": self.reasoning_requested,

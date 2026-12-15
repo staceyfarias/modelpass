@@ -342,6 +342,7 @@ import base64
 import binascii
 import importlib.util
 import json
+import mimetypes
 import os
 import shutil
 import subprocess
@@ -349,7 +350,7 @@ import tempfile
 import threading
 import time
 import tomllib
-from collections.abc import Callable, Container, Iterator, Mapping
+from collections.abc import Callable, Container, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any, ClassVar
@@ -358,6 +359,7 @@ from .._background import kill_tree, release_tree, run_tree, spawn_tree
 from .._toml import dumps_inline
 from ..capabilities import Capability, Support
 from ..errors import (
+    AudioTooLarge,
     CapabilityNotSupported,
     InvalidSession,
     SessionClosed,
@@ -382,6 +384,7 @@ from ..runtimes import Runtime
 from ..schema import build_structured_event, openai_strict_issues
 from ..types import (
     AgentEvent,
+    AudioBlock,
     AuthMode,
     Message,
     Role,
@@ -389,6 +392,7 @@ from ..types import (
     SessionKind,
     TerminalEvent,
     TerminalStatus,
+    TextBlock,
     TextDeltaEvent,
     ThinkingEvent,
     TokenUsage,
@@ -404,6 +408,7 @@ from .base import (
     RunRequest,
     RunStream,
     SessionRequest,
+    refuse_audio,
     refuse_documents,
 )
 from .codex_appserver import (
@@ -430,6 +435,7 @@ from .codex_appserver import (
 )
 
 __all__ = [
+    "APP_SERVER_AUDIO_DATA_URL_LIMIT",
     "CONFIG_READ_METHOD",
     "DEFAULT_TRANSPORT",
     "INJECT_ITEMS_METHOD",
@@ -439,11 +445,13 @@ __all__ = [
     "CodexSession",
     "OpenAIAdapter",
     "agents_md_sources",
+    "app_server_audio_data_url_chars",
     "app_server_base_instructions",
     "app_server_history_items",
     "app_server_input_items",
     "app_server_turn_input",
     "chat_tool_overrides",
+    "check_app_server_audio",
     "codex_home",
     "extract_error_detail",
     "inject_items_params",
@@ -831,14 +839,188 @@ def app_server_base_instructions(messages: tuple[Message, ...]) -> str | None:
     return "\n\n".join(parts) if parts else None
 
 
-def app_server_input_items(messages: tuple[Message, ...]) -> list[dict[str, str]]:
+#: The longest base64 ``data:`` URL the vendor takes for one audio item on the
+#: app-server route, in characters. **Evidence, dated 2026-12-14**: codex-cli
+#: 0.177.3 (the desktop app's program) forwards a ``localAudio`` file to the
+#: vendor as a base64 data URL, and the vendor refused a whole song sent that
+#: way with HTTP 400 and a terminal error: ``Invalid
+#: 'input[2].content[2].audio_url': string too long. Expected a string with
+#: maximum length 52428800, but got ... 59289682``. That is about 39 MB of file.
+#: A block whose data URL would be longer is refused before the turn starts
+#: (:func:`check_app_server_audio`), because the vendor would refuse it anyway
+#: and modelpass does not alter audio to make it fit. The vendor's number, so it
+#: moves when a live run says it has.
+APP_SERVER_AUDIO_DATA_URL_LIMIT = 52_428_800
+
+#: File suffixes for the audio types whose spelling Python's table does not
+#: settle the same way on every version. Codex reads the file by path, so the
+#: suffix is the only type information that travels; only WAV has been driven.
+_AUDIO_SUFFIXES = {
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/wave": ".wav",
+    "audio/vnd.wave": ".wav",
+}
+
+#: A private table, for the reason :mod:`modelpass.types` gives: the module-level
+#: one reads the Windows registry and would answer differently per machine.
+_AUDIO_MIME_TABLE = mimetypes.MimeTypes()
+
+
+def _audio_suffix(media_type: str) -> str | None:
+    """The file suffix an audio block is written under, or ``None`` if unknown."""
+    known = _AUDIO_SUFFIXES.get(media_type.lower())
+    return known or _AUDIO_MIME_TABLE.guess_extension(media_type)
+
+
+def app_server_audio_data_url_chars(block: AudioBlock) -> int:
+    """How long the route's base64 ``data:`` URL for ``block`` will be, in characters.
+
+    ``data:<media type>;base64,`` followed by standard padded base64. Computed,
+    not built: encoding a 40 MB file to measure it would double what the check
+    holds in memory. The prefix uses the block's own media type; Codex builds
+    the URL itself and may spell the type differently, which moves the total by
+    a few characters, not by enough to matter against the limit.
+    """
+    return len(f"data:{block.media_type};base64,") + 4 * ((block.size_bytes + 2) // 3)
+
+
+def check_app_server_audio(messages: Sequence[Message]) -> None:
+    """Refuse audio the app-server route cannot carry, before anything is sent.
+
+    Three refusals, each a ``CapabilityNotSupported`` naming ``audio_input``:
+
+    * **Audio in a history turn.** History on this route is either
+      ``thread/inject_items`` (raw Responses API items, whose audio content
+      shape nobody has driven) or, when that is refused, a labelled transcript
+      of text. ``localAudio`` is a ``TurnStartParams.input`` item and exists for
+      the turn being taken now. So audio rides in the message being sent and
+      nowhere else; an earlier turn that carried audio is refused rather than
+      replayed without it. Send it again in the current message if it still
+      matters.
+    * **A type with no file suffix.** The protocol takes a path, and the suffix
+      is the only type information that reaches Codex.
+    * **Too large** (:class:`~modelpass.errors.AudioTooLarge`): see
+      :data:`APP_SERVER_AUDIO_DATA_URL_LIMIT`.
+    """
+    conversation = [m for m in messages if m.role is not Role.SYSTEM]
+    _refuse_history_audio(conversation)
+    if not conversation:
+        return
+    for block in conversation[-1].audio:
+        if _audio_suffix(block.media_type) is None:
+            raise CapabilityNotSupported(
+                Runtime.OPENAI_SDK.value,
+                str(Capability.AUDIO_INPUT),
+                "unsupported",
+                f"this runtime takes audio as a file path, and modelpass knows no "
+                f"file suffix for {block.media_type!r}, which is the only type "
+                "information that would reach Codex. Pass a common audio media "
+                "type such as 'audio/wav'",
+            )
+        size = app_server_audio_data_url_chars(block)
+        if size > APP_SERVER_AUDIO_DATA_URL_LIMIT:
+            raise AudioTooLarge(
+                Runtime.OPENAI_SDK.value,
+                str(Capability.AUDIO_INPUT),
+                detail=(
+                    f"the audio block {block.title!r} ({block.size_bytes:,} bytes) "
+                    f"would reach the vendor as a base64 data URL of {size:,} "
+                    f"characters, and the vendor's limit on this route is "
+                    f"{APP_SERVER_AUDIO_DATA_URL_LIMIT:,} characters (about 39 MB "
+                    "of file; observed 2026-12-14). modelpass does not alter audio "
+                    "-- no resampling, re-encoding or trimming -- so it refused "
+                    "before the turn started; send a smaller file"
+                ),
+                limit=APP_SERVER_AUDIO_DATA_URL_LIMIT,
+                size=size,
+            )
+
+
+def _refuse_history_audio(conversation: Sequence[Message]) -> None:
+    """Refuse audio in any non-system message but the last. See :func:`check_app_server_audio`."""
+    for message in conversation[:-1]:
+        if message.audio:
+            raise CapabilityNotSupported(
+                Runtime.OPENAI_SDK.value,
+                str(Capability.AUDIO_INPUT),
+                "unsupported",
+                "an audio block can ride only in the message being sent now on "
+                "this runtime: it travels as a localAudio item on turn/start, and "
+                "the history channels (thread/inject_items, or the labelled "
+                "transcript fallback) carry text. Refused rather than replay the "
+                "earlier turn without its audio; put the audio in the current "
+                "message if it still matters",
+            )
+
+
+def _current_turn_items(
+    message: Message,
+    audio_paths: Sequence[str],
+    *,
+    label: str = "",
+    join: str = "",
+) -> list[dict[str, str]]:
+    """One message as text and ``localAudio`` items, in block order.
+
+    Consecutive text blocks become one text item, joined with ``join`` (the
+    caller's choice of :attr:`Message.text` or :attr:`Message.flat_text`
+    joining), and each audio block becomes ``{"type": "localAudio", "path":
+    ...}`` with the next path. ``label`` goes on the first text item, or alone
+    in front when the message opens with audio. A count mismatch between the
+    message's audio and the paths raises: an audio block is never dropped.
+    """
+    audio = message.audio
+    if len(audio_paths) != len(audio):
+        raise ValueError(
+            f"the current message carries {len(audio)} audio block(s) and "
+            f"{len(audio_paths)} file path(s) were given for them; an audio block "
+            "is never dropped"
+        )
+    items: list[dict[str, str]] = []
+    texts: list[str] = []
+    paths = iter(audio_paths)
+
+    def flush() -> None:
+        text = join.join(t for t in texts if t) if join else "".join(texts)
+        texts.clear()
+        if label and not items:
+            items.append({"type": "text", "text": f"{label}{text}" if text else label.rstrip()})
+        elif text:
+            items.append({"type": "text", "text": text})
+
+    for block in message.blocks:
+        if isinstance(block, AudioBlock):
+            flush()
+            items.append({"type": "localAudio", "path": next(paths)})
+        elif isinstance(block, TextBlock):
+            texts.append(block.text)
+    flush()
+    return items
+
+
+def _no_stray_paths(audio_paths: Sequence[str]) -> None:
+    """Raise when audio file paths were given for a message that carries no audio."""
+    if audio_paths:
+        raise ValueError(
+            f"{len(audio_paths)} audio file path(s) were given for a message that "
+            "carries no audio block"
+        )
+
+
+def app_server_input_items(
+    messages: tuple[Message, ...], audio_paths: Sequence[str] = ()
+) -> list[dict[str, str]]:
     """The D7 message list as ``TurnStartParams.input`` items. **The fallback.**
 
     One item per non-system message. ``{"type": "text", "text": ...}`` is the
     text variant of the protocol's input item and was **driven live** on
     2026-08-31; the sibling variants (``image``, ``localImage``, ``audio``,
     ``localAudio``, ``skill``, ``mention``) are read from the shipped
-    ``codex.exe`` 0.151.0's own enum and modelpass sends none of them.
+    ``codex.exe`` 0.151.0's own enum. ``localAudio`` is sent since 2026-12-14,
+    for the audio blocks of the current message, with ``audio_paths`` the files
+    they were written to (:func:`check_app_server_audio` says why history audio
+    is refused). The others are still never sent.
 
     **What this replaces**: ``_TRANSCRIPT_PREAMBLE``. On ``codex exec`` a
     conversation has to be flattened into one prompt string with an instruction
@@ -862,6 +1044,21 @@ def app_server_input_items(messages: tuple[Message, ...]) -> list[dict[str, str]
     that method -- see :func:`inject_items_params` for why a build might.
     """
     conversation = [m for m in messages if m.role is not Role.SYSTEM]
+    _refuse_history_audio(conversation)
+    if conversation and conversation[-1].audio:
+        last = conversation[-1]
+        if len(conversation) == 1 and last.role is Role.USER:
+            return _current_turn_items(last, audio_paths)
+        return [
+            *(
+                {"type": "text", "text": f"{_ROLE_LABELS[m.role]}: {m.flat_text}"}
+                for m in conversation[:-1]
+            ),
+            *_current_turn_items(
+                last, audio_paths, label=f"{_ROLE_LABELS[last.role]}: ", join="\n\n"
+            ),
+        ]
+    _no_stray_paths(audio_paths)
     if len(conversation) == 1 and conversation[0].role is Role.USER:
         return [{"type": "text", "text": conversation[0].text}]
     return [
@@ -875,7 +1072,9 @@ def _conversation(messages: tuple[Message, ...]) -> list[Message]:
     return [m for m in messages if m.role is not Role.SYSTEM]
 
 
-def app_server_turn_input(messages: tuple[Message, ...]) -> list[dict[str, str]]:
+def app_server_turn_input(
+    messages: tuple[Message, ...], audio_paths: Sequence[str] = ()
+) -> list[dict[str, str]]:
     """``TurnStartParams.input``: the **current** message and nothing else.
 
     The last non-system message is the turn being taken now -- ``Bridge.chat``
@@ -890,10 +1089,19 @@ def app_server_turn_input(messages: tuple[Message, ...]) -> list[dict[str, str]]
     Unlabelled, because with the history injected there is nothing left to
     disambiguate: one item, from the user, which is what an input item already
     means.
+
+    **Audio** (2026-12-14): a current message carrying
+    :class:`~modelpass.types.AudioBlock` becomes text and ``localAudio`` items
+    in block order, ``audio_paths`` naming the file each block was written to.
+    A message with no audio is the one text item it always was.
     """
     conversation = _conversation(messages)
     if not conversation:
+        _no_stray_paths(audio_paths)
         return []
+    if conversation[-1].audio:
+        return _current_turn_items(conversation[-1], audio_paths)
+    _no_stray_paths(audio_paths)
     return [{"type": "text", "text": conversation[-1].text}]
 
 
@@ -925,6 +1133,9 @@ def app_server_history_items(messages: tuple[Message, ...]) -> list[dict[str, An
     byte-for-byte the run S4 shipped, minus the labels it never needed.
     """
     conversation = _conversation(messages)
+    # flat_text carries no audio, and an injected item has no driven audio shape:
+    # refused rather than replayed without it (2026-12-14).
+    _refuse_history_audio(conversation)
     return [
         {
             "type": "message",
@@ -1043,7 +1254,11 @@ def _reported_int(value: Any) -> int | None:
 
 
 def _turn_start_params(
-    request: RunRequest, thread_id: str, *, history_injected: bool = True
+    request: RunRequest,
+    thread_id: str,
+    *,
+    history_injected: bool = True,
+    audio_paths: Sequence[str] = (),
 ) -> dict[str, Any]:
     """``TurnStartParams`` for one turn on an already-started thread.
 
@@ -1064,9 +1279,9 @@ def _turn_start_params(
     params: dict[str, Any] = {
         "threadId": thread_id,
         "input": (
-            app_server_turn_input(request.messages)
+            app_server_turn_input(request.messages, audio_paths)
             if history_injected
-            else app_server_input_items(request.messages)
+            else app_server_input_items(request.messages, audio_paths)
         ),
     }
     if request.schema is not None:
@@ -1580,6 +1795,36 @@ def _write_schema_file(schema: Mapping[str, Any]) -> str:
     finally:
         handle.close()
     return handle.name
+
+
+def _write_run_audio(messages: Sequence[Message]) -> tuple[str | None, tuple[str, ...]]:
+    """Write the current message's audio to a private directory for one run.
+
+    The app-server protocol takes audio as a path (``localAudio``) and an
+    :class:`~modelpass.types.AudioBlock` holds bytes, so each block is written
+    **unaltered** to ``modelpass-audio-*/audio-<n><suffix>`` and the run removes
+    the directory when it ends, whichever way it ends (:func:`_remove_run_dir`
+    from the run's ``finally``). Neutral names on purpose: the model sees the
+    path, and the caller's title or file name would tell it something it was
+    not asked to hear. ``(None, ())`` when there is no audio, so a text run
+    creates nothing. A failure part-way removes what was written and re-raises.
+    """
+    conversation = _conversation(tuple(messages))
+    audio = conversation[-1].audio if conversation else ()
+    if not audio:
+        return None, ()
+    folder = tempfile.mkdtemp(prefix="modelpass-audio-")
+    try:
+        paths: list[str] = []
+        for number, block in enumerate(audio, 1):
+            path = os.path.join(folder, f"audio-{number}{_audio_suffix(block.media_type)}")
+            with open(path, "wb") as handle:
+                handle.write(block.data)
+            paths.append(path)
+    except BaseException:
+        _remove_run_dir(folder)
+        raise
+    return folder, tuple(paths)
 
 
 def _remove_run_dir(path: str | None) -> None:
@@ -4201,6 +4446,9 @@ class OpenAIAdapter(Adapter):
         # ``-c model_reasoning_effort`` -- a config override is not a per-turn
         # field, and this cell is about the second thing.
         Capability.REASONING_EFFORT_PER_TURN: Support.UNSUPPORTED,
+        # exec takes one prompt string on stdin; localAudio is a TurnStartParams
+        # item and has no exec spelling (2026-12-14).
+        Capability.AUDIO_INPUT: Support.UNSUPPORTED,
     }
 
     def support_for(
@@ -4249,9 +4497,27 @@ class OpenAIAdapter(Adapter):
         # blocks only: a document would vanish from the prompt. The bridge
         # refuses that call first -- this is the second lock (2026-11-03).
         refuse_documents(self.runtime, request.messages)
+        # Audio has a channel on app-server only, and only within limits; the
+        # bridge asked check_request first -- this is the second lock (2026-12-14).
+        self.check_request(request)
         run = _CodexRun()
         self._runs.add(run)
         return RunStream(self._run(request, run), run.cancel)
+
+    def check_request(self, request: RunRequest) -> None:
+        """Refuse audio this request's transport cannot carry (2026-12-14).
+
+        On ``codex exec`` there is no audio channel at all. On the app-server
+        transport :func:`check_app_server_audio` refuses audio in a history
+        turn, a type with no file suffix, and a file over the route's size limit.
+        A request with no audio is never looked at further, so nothing about a
+        text call moves.
+        """
+        if not request.audio:
+            return
+        if resolve_transport(request.options) == TRANSPORT_EXEC:
+            refuse_audio(self.runtime, request.messages)
+        check_app_server_audio(request.messages)
 
     def _run(self, request: RunRequest, run: _CodexRun) -> Iterator[AgentEvent]:
         """:meth:`run`'s body, holding this run's state rather than the adapter's."""
@@ -4492,6 +4758,7 @@ class OpenAIAdapter(Adapter):
         self._refuse_on_app_server(request)
         check_dynamic_tool_names(request.tools)
         run_dir: str | None = None
+        audio_dir: str | None = None
         cwd = request.options.get("cwd")
         if not cwd:
             cwd = run_dir = tempfile.mkdtemp(prefix="modelpass-codex-")
@@ -4538,6 +4805,9 @@ class OpenAIAdapter(Adapter):
                     usage=turn.usage,
                 )
                 return
+            # Before the child starts, and inside the try whose finally removes
+            # it: the files exist for exactly as long as this run does.
+            audio_dir, audio_paths = _write_run_audio(request.messages)
             try:
                 client.start()
                 isolation = self._isolation_thread_config(client, cwd)
@@ -4561,7 +4831,10 @@ class OpenAIAdapter(Adapter):
                 client.request(
                     "turn/start",
                     _turn_start_params(
-                        request, turn.thread_id, history_injected=injected
+                        request,
+                        turn.thread_id,
+                        history_injected=injected,
+                        audio_paths=audio_paths,
                     ),
                 )
                 yield from self._drain_app_server(
@@ -4608,6 +4881,7 @@ class OpenAIAdapter(Adapter):
             self._runs.discard(run)
             client.close()
             _remove_run_dir(run_dir)
+            _remove_run_dir(audio_dir)
 
     def _isolation_thread_config(
         self, client: AppServerClient, cwd: str

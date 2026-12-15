@@ -169,6 +169,7 @@ from .base import (
     document_rejection,
     interrupt_client,
     native_run,
+    refuse_audio,
     refuse_documents,
 )
 
@@ -300,6 +301,7 @@ def flatten(
     # instead; this lock is for every string-only field and for the runtimes
     # that share this function.
     refuse_documents(runtime, blocks)
+    refuse_audio(runtime, blocks)
     return "\n\n".join(
         block.text for block in blocks if isinstance(block, TextBlock) and block.text
     )
@@ -347,6 +349,8 @@ def turn_content(blocks: Sequence[ContentBlock]) -> str | list[dict[str, Any]]:
     ``input_text`` is the only text part this needs. ``cache_control`` has nowhere
     to go here, as in :func:`flatten`, and the bridge discloses that on the receipt.
     """
+    # No audio channel here (2026-12-14): refused, never skipped by the loop below.
+    refuse_audio(Runtime.OPENAI_API, blocks)
     if not any(isinstance(block, DocumentBlock) for block in blocks):
         return flatten(blocks)
     parts: list[dict[str, Any]] = []

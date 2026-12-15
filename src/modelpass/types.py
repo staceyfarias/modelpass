@@ -43,6 +43,7 @@ __all__ = [
     "TEMPERATURE_RANGE",
     "TOP_P_RANGE",
     "AgentEvent",
+    "AudioBlock",
     "AuthMode",
     "CacheControl",
     "ContentBlock",
@@ -476,6 +477,11 @@ class InputSupport:
     queried: bool
     inputs: tuple[str, ...] = ()
     detail: str = ""
+    #: Whether this runtime's adapter has a channel for an :class:`AudioBlock`
+    #: (2026-12-14). modelpass's own fact, like ``carries_files``, and read the
+    #: same way: from the ``audio_input`` capability cell, never from the vendor.
+    #: Last and defaulted so every existing construction keeps working.
+    carries_audio: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -486,6 +492,7 @@ class InputSupport:
             "queried": self.queried,
             "inputs": list(self.inputs),
             "detail": self.detail,
+            "carries_audio": self.carries_audio,
         }
 
 
@@ -680,18 +687,205 @@ class DocumentBlock:
         )
 
 
+#: The keys an audio block may carry in its mapping form. Anything else is
+#: refused rather than read and dropped, as for documents.
+_AUDIO_KEYS = frozenset({"type", "source", "title"})
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class AudioBlock:
+    """A whole audio file sent as message content (2026-12-14).
+
+    **A sibling of :class:`DocumentBlock`, not a kind of one, and that is the
+    safety property.** Every adapter with a document channel routes a block
+    into it with ``isinstance(block, DocumentBlock)``; an audio block that
+    passed that test would travel as a document on runtimes nobody has driven
+    audio through. As its own class it reaches only the channel built for it,
+    which is ``localAudio`` on ``openai-sdk``'s app-server transport, and every
+    other adapter refuses it. :attr:`~modelpass.capabilities.Capability.AUDIO_INPUT`
+    says where it is carried.
+
+    The rules are the document rules. User messages only: :class:`Message`
+    refuses one in a system or assistant turn at construction. ``data`` is the
+    file's raw bytes and modelpass never alters them: no resampling, no
+    re-encoding, no trimming. A runtime with no channel refuses a call that
+    carries one before anything is sent; it is never flattened and never
+    dropped. It contributes nothing to :attr:`Message.text` or
+    :attr:`Message.flat_text`.
+
+    ``media_type`` must be an ``audio/`` type and defaults to ``audio/wav``.
+    ``title`` names the clip for a record; it is **not** sent to the model on
+    ``openai-sdk``, where the file travels under a neutral name modelpass picks,
+    because the model sees the path and a name like ``take-3-final.wav`` would
+    tell it something the caller did not ask it to hear.
+
+    There is no ``cache_control``: no runtime that carries audio takes a
+    breakpoint on it. The attribute reads ``None`` so code that walks a
+    message's breakpoints needs no special case.
+
+    **The bytes never leave memory through modelpass** except into the
+    run-scoped temporary file the ``openai-sdk`` route needs (the protocol takes
+    a path), which is removed when the run ends. ``repr`` and :meth:`summary`
+    carry the title, size and SHA-256, never the content, and a durable
+    conversation refuses audio, as it refuses documents.
+    """
+
+    type: ClassVar[str] = "audio"
+    cache_control: ClassVar[None] = None
+    data: bytes
+    media_type: str = "audio/wav"
+    title: str | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.data, (bytearray, memoryview)):
+            object.__setattr__(self, "data", bytes(self.data))
+        if not isinstance(self.data, bytes):
+            raise TypeError(
+                f"AudioBlock data must be bytes, got {type(self.data).__name__}"
+            )
+        if not self.data:
+            raise ValueError("AudioBlock data must not be empty")
+        if (
+            not isinstance(self.media_type, str)
+            or not _MEDIA_TYPE.match(self.media_type)
+            or not self.media_type.lower().startswith("audio/")
+        ):
+            raise ValueError(
+                "AudioBlock media_type must be an audio type like 'audio/wav', got "
+                f"{self.media_type!r}"
+            )
+        if self.title is not None and not isinstance(self.title, str):
+            raise TypeError(
+                f"AudioBlock title must be str or None, got {type(self.title).__name__}"
+            )
+
+    @classmethod
+    def from_path(
+        cls,
+        path: str | os.PathLike[str],
+        *,
+        title: str | None = None,
+        media_type: str | None = None,
+    ) -> AudioBlock:
+        """Read an audio file. ``title`` defaults to the file name's stem.
+
+        ``media_type`` defaults to what the suffix says in Python's own table
+        (``.wav`` reads as ``audio/x-wav`` there, which is an audio type and is
+        kept as read). A suffix the table does not know, or one it says is not
+        audio, raises, and passing ``media_type=`` is the fix.
+        """
+        source = Path(path)
+        resolved = media_type or _MIME_TABLE.guess_type(source.name)[0]
+        if resolved is None:
+            raise ValueError(
+                f"cannot tell the media type of {source.name!r}: pass media_type="
+            )
+        return cls(
+            data=source.read_bytes(),
+            media_type=resolved,
+            title=title if title is not None else source.stem,
+        )
+
+    @classmethod
+    def coerce(cls, value: AudioBlock | Mapping[str, Any]) -> AudioBlock:
+        """Accept a block, or the mapping :meth:`to_dict` writes.
+
+        ``{"type": "audio", "source": {"type": "base64", "media_type":
+        "audio/wav", "data": <base64>}, "title"?: ...}``. modelpass's own shape:
+        no vendor names one for this route. Other source kinds and other keys
+        are refused, not ignored.
+        """
+        if isinstance(value, AudioBlock):
+            return value
+        if not isinstance(value, Mapping):
+            raise TypeError(f"cannot read an audio block from {type(value).__name__}")
+        if value.get("type") != "audio":
+            raise ValueError(
+                f"an audio block has type 'audio', got {value.get('type')!r}"
+            )
+        extra = sorted(str(k) for k in set(value) - _AUDIO_KEYS)
+        if extra:
+            raise ValueError(
+                f"modelpass does not carry these audio block keys: {', '.join(extra)}"
+            )
+        source = value.get("source")
+        if not isinstance(source, Mapping) or source.get("type") != "base64":
+            kind = source.get("type") if isinstance(source, Mapping) else source
+            raise ValueError(
+                "an audio block's source must be base64 ({'type': 'base64', "
+                f"'media_type': ..., 'data': ...}}), got source type {kind!r}"
+            )
+        encoded = source.get("data")
+        if not isinstance(encoded, str):
+            raise TypeError(
+                "an audio block's source data must be a base64 str, got "
+                f"{type(encoded).__name__}"
+            )
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("an audio block's source data is not valid base64") from None
+        return cls(
+            data=data,
+            media_type=str(source.get("media_type", "")),
+            title=value.get("title"),
+        )
+
+    @property
+    def size_bytes(self) -> int:
+        """The file's size, in bytes of the file (not of its base64)."""
+        return len(self.data)
+
+    @property
+    def sha256(self) -> str:
+        """The file's SHA-256, hex. What a record says instead of the content."""
+        return hashlib.sha256(self.data).hexdigest()
+
+    def summary(self) -> dict[str, Any]:
+        """``{"type": "audio", "media_type", "title", "bytes", "sha256"}``: never the bytes."""
+        return {
+            "type": self.type,
+            "media_type": self.media_type,
+            "title": self.title,
+            "bytes": self.size_bytes,
+            "sha256": self.sha256,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        """The mapping form, base64 standard alphabet, no newlines."""
+        data: dict[str, Any] = {
+            "type": self.type,
+            "source": {
+                "type": "base64",
+                "media_type": self.media_type,
+                "data": base64.b64encode(self.data).decode("ascii"),
+            },
+        }
+        if self.title is not None:
+            data["title"] = self.title
+        return data
+
+    def __repr__(self) -> str:
+        return (
+            f"AudioBlock(title={self.title!r}, media_type={self.media_type!r}, "
+            f"bytes={self.size_bytes}, sha256={self.sha256!r})"
+        )
+
+
 #: The block union: text, and since 2026-11-03 a document. Annotations say
 #: ``ContentBlock`` wherever either may appear and ``TextBlock`` wherever only
-#: text may -- a system prompt, an assistant turn.
-ContentBlock = TextBlock | DocumentBlock
+#: text may -- a system prompt, an assistant turn. Audio joined on 2026-12-14.
+ContentBlock = TextBlock | DocumentBlock | AudioBlock
 
 
 def _coerce_block(value: ContentBlock | Mapping[str, Any] | str) -> ContentBlock:
     """One block, dispatched on its class or its ``type`` key."""
-    if isinstance(value, DocumentBlock):
+    if isinstance(value, (DocumentBlock, AudioBlock)):
         return value
     if isinstance(value, Mapping) and value.get("type") == "document":
         return DocumentBlock.coerce(value)
+    if isinstance(value, Mapping) and value.get("type") == "audio":
+        return AudioBlock.coerce(value)
     return TextBlock.coerce(value)
 
 
@@ -709,7 +903,7 @@ def normalize_content(
     """
     if isinstance(content, str):
         return content
-    if isinstance(content, (TextBlock, DocumentBlock, Mapping)):
+    if isinstance(content, (TextBlock, DocumentBlock, AudioBlock, Mapping)):
         return (_coerce_block(content),)
     if isinstance(content, Iterable) and not isinstance(content, (bytes, bytearray)):
         return tuple(_coerce_block(b) for b in content)
@@ -774,6 +968,13 @@ class Message:
                 "message carries one. Put the document in the user turn that asks "
                 "about it (system prompts and assistant turns are text only)"
             )
+        if self.role is not Role.USER and self.audio:
+            raise ValueError(
+                f"an audio block can only be sent in a user message; this "
+                f"{self.role.value} message carries one. Put the audio in the user "
+                "turn that asks about it (system prompts and assistant turns are "
+                "text only)"
+            )
 
     @property
     def text(self) -> str:
@@ -824,6 +1025,13 @@ class Message:
         if isinstance(self.content, str):
             return ()
         return tuple(b for b in self.content if isinstance(b, DocumentBlock))
+
+    @property
+    def audio(self) -> tuple[AudioBlock, ...]:
+        """The audio blocks this message carries, in order. Empty for text."""
+        if isinstance(self.content, str):
+            return ()
+        return tuple(b for b in self.content if isinstance(b, AudioBlock))
 
     @property
     def cache_breakpoints(self) -> int:

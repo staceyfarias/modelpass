@@ -1129,6 +1129,10 @@ class Bridge:
             self.registry.support(resolved.runtime, Capability.DOCUMENT_INPUT)
             is Support.SUPPORTED
         )
+        carries_audio = (
+            self.registry.support(resolved.runtime, Capability.AUDIO_INPUT)
+            is Support.SUPPORTED
+        )
         plan = plan_launch(resolved, self.env)
         chosen = model or plan.model
         unread = ""
@@ -1144,6 +1148,7 @@ class Bridge:
             runtime=resolved.runtime,
             model=chosen,
             carries_files=carries_files,
+            carries_audio=carries_audio,
         )
         if unread:
             return answer(queried=False, detail=unread)
@@ -1552,13 +1557,19 @@ class Bridge:
         gate in :meth:`_plan` refused it.
         """
         documents = getattr(request, "documents", ())
-        if not documents:
-            return receipt
-        return replace(
-            receipt,
-            documents=len(documents),
-            document_bytes=sum(d.size_bytes for d in documents),
-        )
+        if documents:
+            receipt = replace(
+                receipt,
+                documents=len(documents),
+                document_bytes=sum(d.size_bytes for d in documents),
+            )
+        # Audio the same way, counts and bytes only (2026-12-14).
+        audio = getattr(request, "audio", ())
+        if audio:
+            receipt = replace(
+                receipt, audio=len(audio), audio_bytes=sum(a.size_bytes for a in audio)
+            )
+        return receipt
 
     @staticmethod
     def _with_prompt_cache(
@@ -1802,6 +1813,14 @@ class Bridge:
         :class:`~modelpass.errors.CapabilityNotSupported` before preflight: a
         breakpoint can be flattened away honestly, a file cannot.
         ``system_prompt`` stays text-only.
+
+        ``message`` may carry an :class:`~modelpass.types.AudioBlock` on a
+        runtime whose :attr:`~modelpass.capabilities.Capability.AUDIO_INPUT`
+        cell is ``supported``, which today is ``openai-sdk`` on its default
+        app-server transport (2026-12-14), and is refused the same way
+        everywhere else. On that runtime audio rides in ``message`` only: audio
+        in a ``history`` turn, or a file over the route's size limit
+        (:class:`~modelpass.errors.AudioTooLarge`), is refused before preflight.
 
         **Keep ``system_prompt`` here rather than concatenating it into
         ``message``.** It is the front of the cached prefix, and holding it
@@ -3510,6 +3529,12 @@ class Bridge:
             self._require_for_request(
                 adapter, resolved.runtime, Capability.DOCUMENT_INPUT, call_options, registry
             )
+        if any(m.audio for m in normalized):
+            # Audio is refused the way a document is: never flattened, never
+            # dropped (2026-12-14).
+            self._require_for_request(
+                adapter, resolved.runtime, Capability.AUDIO_INPUT, call_options, registry
+            )
 
         normalized_schema: dict[str, Any] | None = None
         resolved_schema_name = ""
@@ -3578,6 +3603,10 @@ class Bridge:
                 and self._needs_model_list(resolved, model or resolved.model)
             ),
         )
+        # What only the request itself can show -- an audio file over the
+        # route's size limit, audio where the route has no place for it --
+        # refused before the preflight, like every gate above (2026-12-14).
+        adapter.check_request(request)
 
         return _CallPlan(
             adapter=adapter,
@@ -4074,6 +4103,15 @@ class Bridge:
                     primary.options,
                     target_registry,
                 )
+            if primary.audio:
+                # The same for audio (2026-12-14).
+                self._require_for_request(
+                    adapter,
+                    target.runtime,
+                    Capability.AUDIO_INPUT,
+                    primary.options,
+                    target_registry,
+                )
             if primary.schema is not None:
                 # The second connection has to be able to answer the same
                 # question the first one was asked. A failover that silently
@@ -4099,6 +4137,7 @@ class Bridge:
                 schema_name=primary.schema_name,
                 web=primary.web,
             )
+            adapter.check_request(request)
             # The same decoration the first leg's receipt gets, so the second
             # receipt and the second ledger line answer the same questions.
             receipt = self._decorated_receipt(adapter, request)

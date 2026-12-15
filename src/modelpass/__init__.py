@@ -75,6 +75,7 @@ from .conversations import (
 from .errors import (
     AdapterFailed,
     AdapterNotImplemented,
+    AudioTooLarge,
     AuthModeMismatch,
     CapabilityNotSupported,
     ConfigError,
@@ -109,6 +110,7 @@ from .errors import (
     WebEvidenceUnreadable,
 )
 from .guards import GuardTracker
+from .hearing import HearingResult, check_hearing
 from .manage import (
     AddResult,
     ConnectionManager,
@@ -160,6 +162,7 @@ from .tools import ToolDef, normalize_tools
 from .types import (
     CALLER_TOOL_SERVER,
     AgentEvent,
+    AudioBlock,
     AuthMode,
     CacheControl,
     ContentBlock,
@@ -219,6 +222,8 @@ __all__ = [
     "AddResult",
     "AgentEvent",
     "Answer",
+    "AudioBlock",
+    "AudioTooLarge",
     "AuthMode",
     "AuthModeMismatch",
     "Bridge",
@@ -261,6 +266,7 @@ __all__ = [
     "GuardTracker",
     "GuardWarningEvent",
     "Guards",
+    "HearingResult",
     "InputSupport",
     "InvalidConnection",
     "InvalidGuards",
@@ -343,6 +349,7 @@ __all__ = [
     "WorkerSession",
     "__version__",
     "chat",
+    "check_hearing",
     "check_launch_args",
     "classify_error",
     "classify_terminal",
