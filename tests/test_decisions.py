@@ -18,7 +18,7 @@ What this file holds:
    header, and no redirect followed.
 
 Nothing here reaches a vendor. The live half is
-``tests/live/test_typesafe_api_live.py``.
+``tests/live/test_typesafe_api_live.py``, first run green on 2026-12-15.
 """
 
 from __future__ import annotations
@@ -775,7 +775,7 @@ def test_the_typesafe_row_is_three_supported_cells_and_checked_absences():
             assert "2026-12-15" in note, capability
     decisions = registry.note(Runtime.TYPESAFE_API, Capability.DECISIONS) or ""
     assert "openapi.json" in decisions and "0.2.0" in decisions
-    assert "no live call has been made" in decisions
+    assert "live-verified" in decisions and "jev-1.14.0" in decisions
     assert "test_typesafe_sends_each_question_in_the_vendors_shape" in decisions
 
 

@@ -48,8 +48,8 @@ work landed.
     not sent. `options={"long_context": True}` sends the vendor's long-context
     header. `modelpass connect typesafe --api-key-env NAME --model jev-latest`
     writes a connection.
-  - `Capability.DECISIONS` (`decisions`) is `supported` on `typesafe-api`, on
-    offline evidence with no live call made, and a checked `unsupported` on
+  - `Capability.DECISIONS` (`decisions`) is `supported` on `typesafe-api`,
+    live-verified 2026-12-15 against `jev-1.14.0`, and a checked `unsupported` on
     every other runtime, where `decide` is refused before anything is sent.
     Nothing emulates a decision model with a chat model. On `typesafe-api`,
     `chat` and nearly every other cell are checked absences, so `chat`, `ask`

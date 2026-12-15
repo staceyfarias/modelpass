@@ -772,6 +772,15 @@ _TYPESAFE_READ = (
     "0.2.0, read 2026-12-15)"
 )
 
+#: What the one live drive showed (2026-12-15), said once.
+_TYPESAFE_LIVE = (
+    "Driven live 2026-12-15 (owner-instructed, "
+    "tests/live/test_typesafe_api_live.py, three tests green): jev-latest was "
+    "answered by jev-1.14.0; one call with a Score, a Choice and a YesNo returned "
+    "all three under the caller's names with probabilities summing to 1, for 419 "
+    "input and 69 output tokens"
+)
+
 #: Every checked absence on the ``typesafe-api`` row.
 _TYPESAFE_ABSENT_NOTE = (
     f"unsupported (2026-12-15), a checked absence: {_TYPESAFE_READ} has two "
@@ -784,7 +793,7 @@ _TYPESAFE_ABSENT_NOTE = (
 
 #: The cell the row exists for.
 _TYPESAFE_DECISIONS_NOTE = (
-    "**supported (2026-12-15), on offline evidence; no live call has been made.** "
+    "**supported (2026-12-15), live-verified the same day.** "
     "What modelpass does: bridge.decide() sends one POST /v1/systemone carrying "
     "model, state and the questions -- YesNo as 'noul' with optional true/false "
     "criteria, Choice as 'choice' with criteria keyed by option name, Score as "
@@ -796,8 +805,9 @@ _TYPESAFE_DECISIONS_NOTE = (
     "SystemOneRequest as {model, state, questions, assets?} and NoulAnswer, "
     "ChoiceAnswer and ScoreAnswer as modelpass reads them. The 'box' question and "
     "image assets are not sent. The request is made with the standard library, "
-    "once, with no retry and no redirect followed. The live half is "
-    "tests/live/test_typesafe_api_live.py (marker `live`, owner-run)"
+    f"once, with no retry and no redirect followed. {_TYPESAFE_LIVE}. That the "
+    "answers were sensible for one unambiguous message says nothing about "
+    "accuracy on a caller's own data"
 )
 
 _TYPESAFE_NOTES: dict[Capability, str] = {
@@ -813,17 +823,19 @@ _TYPESAFE_NOTES: dict[Capability, str] = {
         f"this runtime has no chat. {_TYPESAFE_ABSENT_NOTE}"
     ),
     Capability.USAGE_TOKENS: (
-        f"**supported (2026-12-15), offline evidence only.** {_TYPESAFE_READ} makes "
+        f"**supported (2026-12-15), live-verified the same day.** {_TYPESAFE_READ} makes "
         "usage a required field of SystemOneResponse with input_tokens (billable) "
         "and output_tokens (described as free of charge); the adapter maps them to "
         "TokenUsage.input_tokens and .output_tokens and reports nothing it was not "
         "given (tests/test_decisions.py::test_typesafe_usage_is_the_vendors_two_"
-        "counts). One report per call, after the answers: there is nothing to "
+        f"counts). {_TYPESAFE_LIVE}. One report per call, after the answers: there is nothing to "
         "interrupt, so interim_usage is unsupported and a token guard here reports "
         "on the call that just happened"
     ),
     Capability.API_KEY_AUTH: (
-        f"**supported (2026-12-15).** {_TYPESAFE_READ} declares one security scheme, "
+        f"**supported (2026-12-15), live-verified the same day: a key named by the "
+        f"connection authenticated all three live calls.** {_TYPESAFE_READ} declares one "
+        "security scheme, "
         "HTTP bearer. The adapter resolves the connection's own credential and "
         "sends it as 'Authorization: Bearer', reading nothing from the process "
         "environment the connection did not name "

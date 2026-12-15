@@ -1125,7 +1125,7 @@ the vendor** (D6):
 | `openai-api` | API key | landed (§2.0b) | `thinking` |
 | `google-api` | API key | landed (§2.0d) | `thinking` |
 | `openai-compatible` | API key, or none | landed (§2.0c) | **every cell, per install** — filled on the connection by `modelpass verify`, never in `STATIC_TABLE` |
-| `typesafe-api` | API key, decisions only | landed on offline evidence (§2.0e) | none open but `cache_automatic`; the three `supported` cells have no live drive yet |
+| `typesafe-api` | API key, decisions only | landed, live-verified 2026-12-15 (§2.0e) | `cache_automatic` |
 | `google-cli` | agent | none — gated placeholder (§2.1) | the whole row |
 | `google-sdk` | agent | none — gated placeholder (§2.1) | the whole row |
 
@@ -1140,7 +1140,7 @@ machine is never on its own enough to start a spend:
 | `tests/live/test_openai_api_live.py` | `MODELPASS_LIVE_OPENAI_API_KEY` | one chat, one tool round trip, one structured output against a non-strict schema, one reasoning-effort call | `thinking` on `openai-api` |
 | `tests/live/test_google_api_live.py` | `MODELPASS_LIVE_GOOGLE_API_KEY` — deliberately neither `GEMINI_API_KEY` nor `GOOGLE_API_KEY`, the two names `genai.Client()` discovers by itself | the same four calls, with one thinking call | `thinking` on `google-api` |
 | `tests/live/test_openai_compatible_live.py` | `MODELPASS_LIVE_COMPATIBLE_BASE_URL` (naming the endpoint is the consent) and `MODELPASS_LIVE_COMPATIBLE_MODEL` | one chat, one tool round trip, one structured-output call against your own endpoint | **nothing in this table**, by design — that runtime's cells are per connection |
-| `tests/live/test_typesafe_api_live.py` | `MODELPASS_LIVE_TYPESAFE_API_KEY` | one yes/no question, one call with all three question types, one model listing | no cell: it is what lets the `typesafe-api` notes stop saying "no live call has been made" |
+| `tests/live/test_typesafe_api_live.py` | `MODELPASS_LIVE_TYPESAFE_API_KEY` | one yes/no question, one call with all three question types, one model listing | no cell: the live half of the three `supported` cells' evidence. First green run 2026-12-15 |
 
 The first three and the fifth spend money; the fourth spends electricity.
 
@@ -1661,8 +1661,8 @@ and one thinking call that asks for thoughts.
 
 ### 2.0e `typesafe-api` -- a decision endpoint, not a chat one (2026-12-15)
 
-Status: **adapter landed on offline evidence; no live call has been made.**
-Nothing to install: there is no extra.
+Status: **adapter landed and live-verified on 2026-12-15.** Nothing to install:
+there is no extra.
 
 ```bash
 modelpass connect typesafe --api-key-env TYPESAFE_API_KEY --model jev-latest
@@ -1739,7 +1739,17 @@ fake transport for the mapping and the pipeline, and a loopback server for the
 default transport. The live file is `tests/live/test_typesafe_api_live.py`:
 marker `live`, deselected by default, gated on `SUBPASS_LIVE_TESTS=1` **and** on
 `MODELPASS_LIVE_TYPESAFE_API_KEY`. It drives three calls: one yes/no question,
-one call with all three question types, and one model listing. None of this says
+one call with all three question types, and one model listing.
+
+**Live record, 2026-12-15** (owner-instructed): all three tests green.
+`jev-latest` was answered by `jev-1.14.0`. One call asking a `Score`, a `Choice`
+and a `YesNo` about an unambiguous billing complaint returned all three under
+the caller's names, each set of probabilities summing to 1, for 419 input and 69
+output tokens, in about 0.7 seconds of wall time including connection set-up.
+`GET /v1/models` listed `jev-latest`. Not driven live: a non-200 response, a
+rate limit, `long_context`, and a state that is a JSON object.
+
+None of this says
 whether a decision model's answers are right for a given workload. The
 independent evaluations read on 2026-12-15 were mixed by task, and a threshold
 chosen on one sample missed its target on fresh data about half the time.
@@ -1952,7 +1962,7 @@ only capability record `verify` writes (`verifiedCapabilities`) is read for
 
 `decisions` is the 2026-12-15 cell: can this runtime answer typed questions with
 probabilities and no prose, which is what `Bridge.decide` asks (§1.5d). It is
-`supported` on `typesafe-api` only (§2.0e), on offline evidence, and a checked
+`supported` on `typesafe-api` only (§2.0e), live-verified 2026-12-15, and a checked
 `unsupported` on every other row in the sense `document_input` uses: modelpass's
 own adapters send no decision request there, and `decide` is refused before
 anything is sent. It is not a claim about the vendors. OpenAI documents a
@@ -2050,7 +2060,7 @@ travels with the install.
 | 2026-11-04 | `document_input` | `openai` 2.32.0 (`ResponseInputFileParam`) and `google-genai` 1.73.1 (`Part`, `Blob`) typed surfaces, installed; `tests/test_document_blocks_api.py`, with no client involved | `supported` on `openai-api` and `google-api`, offline evidence only. No live test exists for either yet |
 | 2026-11-04 | `input_support` | `anthropic` 0.97.0 (`ModelInfo.capabilities`, `ModelCapabilities`); `openai-codex` 0.154.0 generated `Model.input_modalities`; `model/list` driven live on codex 0.154.0, token-free, every listed model answering `['text', 'image']`; `openai` 2.32.0 and `google-genai` 1.73.1 `Model`, which have no such field; `tests/test_document_blocks_api.py` | Query on two rows, send-time refusal on the other two. No file has been sent to any vendor yet |
 | 2026-12-14 | `audio_input` | `codex app-server generate-json-schema` from `codex-cli` 0.177.3 (the Codex desktop app's program, OpenAI.Codex 26.1209.4107.0): `UserInput` in `v2/TurnStartParams.json` has `audio` (`url` or `fileId`) and `localAudio` (`path`), without `--experimental` (excerpt: `tests/fixtures/appserver/user-input-schema-0.177.3-2026-12-14.json`). Driven live the same day on that build, connection `openai-sub`, model `gpt-6.3-astra`, through a monkeypatched turn input: a non-speech test sound, music passages, two to five clips in one turn and a whole 3:51 song were described correctly; 24-bit/48 kHz stereo and 16-bit mono WAV both worked; `outputSchema` worked beside audio; about 500-800 input tokens for 8-27 s, about 5,000 for 3:51; a 59,289,682-character data URL was refused against a 52,428,800 maximum. `tests/test_audio_blocks.py` holds the shipped code against the schema excerpt and a scripted app-server | `supported` on `openai-sdk` (app-server), on a surface the vendor ships but does not document; a checked `unsupported` on the other seven rows. The shipped code has not been driven live yet: `tests/live/test_hearing_live.py`, owner-run |
-| 2026-12-15 | `decisions` and the `typesafe-api` row | TypeSafe's OpenAPI document, https://api.typesafe.ai/openapi.json, version 0.2.0 (`SystemOneRequest`, `NoulQuestion`, `ChoiceQuestion`, `ScoreQuestion`, their answers, `Usage`, the HTTP bearer scheme); `tests/test_decisions.py` against a fake transport and a loopback server. For the other rows: `codex app-server generate-json-schema` from `codex-cli` 0.151.0 and 0.177.3, with and without `--experimental`, which list no method taking typed questions | `decisions`, `usage_tokens` and `api_key_auth` `supported` on `typesafe-api`, offline evidence only; `cache_automatic` `unverified` there and every other cell a checked `unsupported`; `decisions` a checked `unsupported` on the other eight rows. Whether `openai` 2.32.0 carries `client.decisions` was not read. Live half: `tests/live/test_typesafe_api_live.py`, owner-run |
+| 2026-12-15 | `decisions` and the `typesafe-api` row | TypeSafe's OpenAPI document, https://api.typesafe.ai/openapi.json, version 0.2.0 (`SystemOneRequest`, `NoulQuestion`, `ChoiceQuestion`, `ScoreQuestion`, their answers, `Usage`, the HTTP bearer scheme); `tests/test_decisions.py` against a fake transport and a loopback server. For the other rows: `codex app-server generate-json-schema` from `codex-cli` 0.151.0 and 0.177.3, with and without `--experimental`, which list no method taking typed questions | `decisions`, `usage_tokens` and `api_key_auth` `supported` on `typesafe-api`, and live-verified the same day by `tests/live/test_typesafe_api_live.py` (three tests green, answered by `jev-1.14.0`, 419 input tokens for a three-question call); `cache_automatic` `unverified` there and every other cell a checked `unsupported`; `decisions` a checked `unsupported` on the other eight rows. Whether `openai` 2.32.0 carries `client.decisions` was not read |
 | 2026-11-04 | `document_input` on `openai-sdk` | `UserInput` and `ContentItem` in `codex-rs/protocol` on `openai/codex` main (latest release `rust-v0.166.0`); the `codex` 0.154.0 binary, which contains no `input_file` string; a third-party report on `openai/codex#1797` that `thread/inject_items` rejects `input_file` locally | Stays a checked `unsupported`. The route is closed in the Codex client. Revisit when `#1797` lands |
 
 A code review on 2026-11-13 changed behaviour on every runtime and moved no cell.

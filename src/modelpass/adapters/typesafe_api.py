@@ -11,8 +11,9 @@ bridge before an adapter is asked.
 https://api.typesafe.ai/openapi.json, version 0.2.0, on 2026-12-15. The request
 is ``SystemOneRequest`` (``model``, ``state``, ``questions``), the answers are
 ``NoulAnswer`` / ``ChoiceAnswer`` / ``ScoreAnswer``, usage is ``input_tokens``
-and ``output_tokens``, and the one security scheme is HTTP bearer. **No live
-call has been made**; the tests drive a fake transport.
+and ``output_tokens``, and the one security scheme is HTTP bearer. The offline
+tests drive a fake transport; the three live tests ran green on 2026-12-15
+against ``jev-1.14.0``.
 
 **No vendor package, on purpose.** The whole surface is one JSON POST. TypeSafe
 ships ``typesafe-sdk``, and its documentation says that client retries 429 and

@@ -1286,7 +1286,7 @@ Nine runtime identities, because **capability identity is the runtime, not the v
 | `openai-api` | API key | adapter landed; `thinking` awaits a live drive |
 | `google-api` | API key | adapter landed; `thinking` awaits a live drive |
 | `openai-compatible` | API key, or none | adapter landed; **every cell is per install**, filled by `modelpass verify` |
-| `typesafe-api` | API key, decisions only | adapter landed on offline evidence; no live call made yet. `decisions` is `supported`, `chat` is not |
+| `typesafe-api` | API key, decisions only | adapter landed, live-verified 2026-12-15. `decisions` is `supported`, `chat` is not |
 | `google-cli` | agent | gated placeholder — see the Google note under [Install](#install) |
 | `google-sdk` | agent | gated placeholder — same reason |
 
@@ -1657,10 +1657,11 @@ decision.usage.input_tokens         # what the vendor billed
 * **Not sent:** TypeSafe's image inputs and its `box` question.
   `options={"long_context": True}` sends the vendor's long-context header.
 
-**The `typesafe-api` runtime has not been run against the vendor yet.** Its
-request and response shapes were read from TypeSafe's published OpenAPI
-document on 2026-12-15 and are held by offline tests. The live test is
-`tests/live/test_typesafe_api_live.py`.
+**Live-verified on 2026-12-15**, with three calls. One of them asked all three
+question types at once and was answered by `jev-1.14.0` in about 0.7 seconds for
+419 input tokens. That shows the route works. It does not show the answers are
+right for your data, which is worth measuring before you rely on them. The live
+test is `tests/live/test_typesafe_api_live.py`.
 
 ## Sampling controls
 

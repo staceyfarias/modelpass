@@ -32,11 +32,10 @@ Run with::
         python -m pytest -m live tests/live/test_typesafe_api_live.py
 
 **What a green run moves.** No cell: ``decisions``, ``usage_tokens`` and
-``api_key_auth`` already read ``supported`` on offline evidence, and their notes
-say no live call has been made. A green run is what lets those notes say
-otherwise, with the date and the model that answered. It says nothing about
-whether the answers are *right* for a given workload; that is a question about
-the caller's own data.
+``api_key_auth`` read ``supported`` already. A green run is the live half of
+their evidence, and their notes record the first one (2026-12-15, answered by
+jev-1.14.0). It says nothing about whether the answers are *right* for a given
+workload; that is a question about the caller's own data.
 """
 
 from __future__ import annotations
