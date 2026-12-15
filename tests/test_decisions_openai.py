@@ -16,7 +16,7 @@ the same ``Decision``, over a different vendor's wire shape. What is held here:
 4. A per-question refusal, which this API can return and TypeSafe's cannot.
 
 Nothing here reaches a vendor. The live half is
-``tests/live/test_openai_decisions_live.py``.
+``tests/live/test_openai_decisions_live.py``, first run green on 2026-12-15.
 """
 
 from __future__ import annotations
@@ -591,7 +591,7 @@ def test_the_openai_api_decisions_cell_names_its_evidence():
     assert registry.support(Runtime.OPENAI_API, Capability.DECISIONS) is Support.SUPPORTED
     note = registry.note(Runtime.OPENAI_API, Capability.DECISIONS) or ""
     assert "2026-12-15" in note
-    assert "no live call has been made" in note
+    assert "live-verified" in note and "456 input tokens" in note
     assert "gpt-6-luna" in note and "openai 2.32.0" in note
     assert "test_openai_sends_each_question_in_the_vendors_shape" in note
     assert "test_the_real_client_posts_to_v1_decisions_with_the_connections_key" in note

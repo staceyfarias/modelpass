@@ -868,7 +868,7 @@ _DECISIONS_UNSUPPORTED_NOTE = (
 
 #: ``openai-api``: the second decision runtime, and the first on a chat row.
 _OPENAI_DECISIONS_NOTE = (
-    "**supported (2026-12-15), on offline evidence; no live call has been made.** "
+    "**supported (2026-12-15), live-verified the same day.** "
     "What modelpass does: bridge.decide() sends one POST /decisions carrying "
     "model, input and the questions in order -- YesNo as 'predicate', Choice as "
     "'choice' with choices [{value, description?}], Score as 'score' with levels "
@@ -887,9 +887,15 @@ _OPENAI_DECISIONS_NOTE = (
     "decisions resource (read 2026-12-15), so the request goes through the "
     "client's generic post(), which test_the_real_client_posts_to_v1_decisions_"
     "with_the_connections_key drives against a mock transport: the connection's "
-    "key, its base URL, no retry. That input_tokens includes the cached and "
-    "cache-write counts is read from the field names, not observed. The live "
-    "half is tests/live/test_openai_decisions_live.py (marker `live`, owner-run)"
+    "key, its base URL, no retry. Driven live 2026-12-15 (owner-instructed, "
+    "tests/live/test_openai_decisions_live.py, both tests green): gpt-6-luna "
+    "answered a Score, a Choice and a YesNo with yes/no descriptions over a "
+    "JSON-object state sent as input_json, all three under the caller's names "
+    "with probabilities summing to 1, for 456 input tokens and 0 output. Not "
+    "driven live: a refusal, an error response, a cached call -- so that "
+    "input_tokens includes the cached and cache-write counts is still read from "
+    "the field names, not observed. Sensible answers to one unambiguous message "
+    "say nothing about accuracy on a caller's own data"
 )
 
 #: The note every runtime without an audio channel carries for ``audio_input``.

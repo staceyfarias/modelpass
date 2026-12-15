@@ -1676,10 +1676,10 @@ question types at once and was answered by `jev-1.14.0` in about 0.7 seconds for
 right for your data, which is worth measuring before you rely on them. The live
 test is `tests/live/test_typesafe_api_live.py`.
 
-**The `openai-api` decision path has not been run against the vendor yet.** Its
-shapes were read from OpenAI's Decisions reference on 2026-12-15 and are held by
-offline tests, including one that drives the real `openai` client over a mock
-transport. The live test is `tests/live/test_openai_decisions_live.py`.
+**The `openai-api` decision path was live-verified the same day**, with the same
+message and questions: `gpt-6-luna` gave the same three answers for 456 input
+tokens. Two vendors agreeing on one easy message is a check of the plumbing, not
+of either model. The live test is `tests/live/test_openai_decisions_live.py`.
 
 ## Sampling controls
 

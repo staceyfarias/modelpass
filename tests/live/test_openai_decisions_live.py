@@ -33,9 +33,9 @@ Run with::
         python -m pytest -m live tests/live/test_openai_decisions_live.py
 
 **What a green run moves.** No cell: ``decisions`` on ``openai-api`` reads
-``supported`` on offline evidence, and its note says no live call has been made.
-A green run is what lets that note say otherwise. It says nothing about whether
-the answers are *right* for a given workload.
+``supported`` already. A green run is the live half of its evidence, and its
+note records the first one (2026-12-15, answered by gpt-6-luna). It says nothing
+about whether the answers are *right* for a given workload.
 """
 
 from __future__ import annotations

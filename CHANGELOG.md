@@ -62,8 +62,8 @@ work landed.
   - The live half is `tests/live/test_typesafe_api_live.py`, gated on
     `SUBPASS_LIVE_TESTS=1` and `MODELPASS_LIVE_TYPESAFE_API_KEY`.
 - **`Bridge.decide` on `openai-api`: OpenAI's Decisions API** (2026-12-15). The
-  same call and the same `Decision`, over `POST /v1/decisions`. On offline
-  evidence; no live call has been made.
+  same call and the same `Decision`, over `POST /v1/decisions`. Live-verified
+  2026-12-15 against `gpt-6-luna`.
   - A decision runs on `gpt-6-luna` unless the call passes `model=`, and not on
     the connection's chat model. The receipt and the run log name it.
   - `openai` 2.32.0 has no typed `decisions` resource, so the request goes
