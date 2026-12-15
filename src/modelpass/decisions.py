@@ -10,21 +10,28 @@ its vocabulary.
 Three question types, chosen because every vendor read on 2026-12-15 has all
 three under some name:
 
-==================  ======================  =====================================
-here                TypeSafe ``/v1/systemone``  what comes back
-==================  ======================  =====================================
-:class:`YesNo`      ``noul``                the probability of *yes*
-:class:`Choice`     ``choice``              one option, per-option probabilities,
-                                            a confidence
-:class:`Score`      ``score``               an expected level, per-level
-                                            probabilities, a confidence
-==================  ======================  =====================================
+================  ==========  ===============  ===============================
+here              TypeSafe    OpenAI           what comes back
+================  ==========  ===============  ===============================
+:class:`YesNo`    ``noul``    ``predicate``    the probability of *yes*
+:class:`Choice`   ``choice``  ``choice``       one option, per-option
+                                               probabilities, a confidence
+:class:`Score`    ``score``   ``score``        an expected level, per-level
+                                               probabilities, a confidence
+================  ==========  ===============  ===============================
+
+TypeSafe's is ``POST /v1/systemone`` (the ``typesafe-api`` runtime); OpenAI's is
+``POST /v1/decisions`` (``openai-api``). One vocabulary, two wire shapes.
 
 **modelpass applies no threshold.** A :class:`YesNoAnswer` is a probability and
 stays one; where "yes" starts is the caller's decision, in the way a retry is
 (``modelpass.retry``). The independent evaluations read for this module found a
 threshold picked on one sample missing its target on the next about half the
 time, which is a number a library has no business hiding behind a boolean.
+
+**A question may be refused.** Where a vendor can decline one question while
+answering the rest, that question's answer is a :class:`RefusedAnswer`. It is
+never converted to a probability or dropped.
 
 **Nothing here emulates a decision model with a chat model.** A chat model asked
 through ``schema=`` returns an answer and no distribution, and a confidence it
@@ -58,6 +65,7 @@ __all__ = [
     "Decision",
     "DecisionRequest",
     "Question",
+    "RefusedAnswer",
     "Score",
     "ScoreAnswer",
     "YesNo",
@@ -394,7 +402,24 @@ class ScoreAnswer:
         }
 
 
-Answer = YesNoAnswer | ChoiceAnswer | ScoreAnswer
+@dataclass(frozen=True, slots=True)
+class RefusedAnswer:
+    """The model declined to answer this one question.
+
+    Not an error and not an answer: the other questions in the same call may
+    still have been answered, and a refusal is never turned into a probability.
+    A caller reading ``decision["name"]`` should expect this type wherever the
+    runtime can refuse per question: ``openai-api`` can, and ``typesafe-api``'s
+    response has no such shape.
+    """
+
+    kind: ClassVar[str] = "refusal"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"type": self.kind}
+
+
+Answer = YesNoAnswer | ChoiceAnswer | ScoreAnswer | RefusedAnswer
 
 
 @dataclass(frozen=True, slots=True)

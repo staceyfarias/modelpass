@@ -2538,6 +2538,17 @@ class Bridge:
         launch.require_credential()
         if model:
             launch = replace(launch, model=model, model_source=_CALL_MODEL_SOURCE)
+        else:
+            # A chat runtime that also has a decision endpoint serves it on a
+            # model of its own, and its connection's model is its chat model.
+            # The adapter names it, so the receipt and the ledger do too.
+            decision_model = getattr(adapter, "decision_model", None)
+            if decision_model:
+                launch = replace(
+                    launch,
+                    model=decision_model,
+                    model_source="this runtime's decision model",
+                )
         request = RunRequest(
             connection=resolved,
             messages=(),

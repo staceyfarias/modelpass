@@ -639,6 +639,10 @@ _NO_SESSIONS = (
 
 
 class OpenAICompatibleAdapter(OpenAIAPIAdapter):
+    #: No decision endpoint follows from an OpenAI-shaped chat API, and this
+    #: row's ``decisions`` cell is a checked ``unsupported`` (2026-12-15).
+    decision_model = None
+
     """Drives an OpenAI-shaped endpoint over Chat Completions."""
 
     runtime = Runtime.OPENAI_COMPATIBLE

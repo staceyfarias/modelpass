@@ -1601,7 +1601,9 @@ or `modelpass.check_hearing(bridge, "openai-sub", model="gpt-6.3-astra")`.
 
 A *decision model* answers typed questions about a piece of content and returns
 probabilities instead of prose. modelpass reaches one through its own call,
-`bridge.decide`, on a `typesafe-api` connection (TypeSafe's Jev):
+`bridge.decide`, on two runtimes: `typesafe-api` (TypeSafe's Jev) and `openai-api`
+(OpenAI's Decisions API, on `gpt-6-luna`). The call and the result are the same on
+both.
 
 ```
 $ modelpass connect typesafe --api-key-env TYPESAFE_API_KEY --model jev-latest
@@ -1637,12 +1639,22 @@ decision.usage.input_tokens         # what the vendor billed
 * **No threshold is applied.** A yes/no answer is a probability. Where "yes"
   starts is yours to decide, and worth checking on your own data: confidence is
   a number the model reports, not a guarantee.
-* **One runtime, and no emulation.** `decisions` is `supported` on
-  `typesafe-api` only. On every other runtime `decide` raises
+* **Two runtimes, and no emulation.** `decisions` is `supported` on
+  `typesafe-api` and `openai-api`. On every other runtime `decide` raises
   `CapabilityNotSupported` before anything is sent. modelpass does not fake a
   decision model with a chat model: a schema-bound chat answer has no
-  probabilities. A `typesafe-api` connection cannot chat either, so `ask`,
-  `chat` and sessions are refused on it.
+  probabilities. A `typesafe-api` connection cannot chat, so `ask`, `chat` and
+  sessions are refused on it; an `openai-api` connection does both.
+* **Neither subscription can do this.** No Claude or ChatGPT subscription
+  runtime has a decision call, so both routes bill a key.
+* **On `openai-api`, a decision runs on `gpt-6-luna`**, not on the connection's
+  own chat model, unless you pass `model=`. The receipt says which.
+* **A question can be refused on `openai-api`.** That question's answer is a
+  `RefusedAnswer`; the others are still answered, and the call does not fail.
+* **Two things differ on the wire, and the receipt says so.** OpenAI has no
+  field for what counts as yes or no, so `YesNo(yes=..., no=...)` descriptions
+  are appended to the instructions there. A JSON-object state is sent to OpenAI
+  as structured data; a list that is not all objects is sent as JSON text.
 * **The same receipt, guards, timeout and ledger as `ask`.** A decision is one
   run: it has a receipt, a stamped terminal event and a line in `runs.jsonl`.
   An ending that is not `ok` raises (`GuardStop`, `QuotaExhausted`,
@@ -1651,9 +1663,10 @@ decision.usage.input_tokens         # what the vendor billed
 * **A token guard reports after the fact here.** A decision is one request, and
   its usage arrives with its answers, so `stop_at_tokens` cannot interrupt it.
 * **No failover.** A configured quota failover is not followed from a decision.
-* **No extra to install.** The request is one JSON POST made with Python's
-  standard library: one attempt, no redirect followed. Proxy environment
-  variables are not read on this runtime.
+* **No extra to install for `typesafe-api`.** The request is one JSON POST made
+  with Python's standard library: one attempt, no redirect followed. Proxy
+  environment variables are not read on that runtime. `openai-api` uses its
+  usual `openai-api` extra.
 * **Not sent:** TypeSafe's image inputs and its `box` question.
   `options={"long_context": True}` sends the vendor's long-context header.
 
@@ -1662,6 +1675,11 @@ question types at once and was answered by `jev-1.14.0` in about 0.7 seconds for
 419 input tokens. That shows the route works. It does not show the answers are
 right for your data, which is worth measuring before you rely on them. The live
 test is `tests/live/test_typesafe_api_live.py`.
+
+**The `openai-api` decision path has not been run against the vendor yet.** Its
+shapes were read from OpenAI's Decisions reference on 2026-12-15 and are held by
+offline tests, including one that drives the real `openai` client over a mock
+transport. The live test is `tests/live/test_openai_decisions_live.py`.
 
 ## Sampling controls
 

@@ -99,6 +99,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import importlib
 import importlib.util
 import inspect
@@ -140,6 +141,7 @@ from ..types import (
     AgentEvent,
     AuthMode,
     ContentBlock,
+    DecisionEvent,
     DocumentBlock,
     SessionInfo,
     TerminalEvent,
@@ -172,6 +174,15 @@ from .base import (
     refuse_audio,
     refuse_documents,
 )
+from .openai_decisions import (
+    DECISIONS_MODEL,
+    DECISIONS_PATH,
+    MAX_QUESTIONS,
+    decision_notes,
+)
+from .openai_decisions import read_answers as read_decision_answers
+from .openai_decisions import request_body as decision_request_body
+from .openai_decisions import token_usage as decision_token_usage
 
 __all__ = ["SDK_VERSION_READ", "OpenAIAPIAdapter", "token_usage"]
 
@@ -1083,6 +1094,17 @@ class OpenAIAPIAdapter(Adapter):
         if not receipt.ok:
             return receipt
         notes = list(receipt.notes)
+        if request.decision is not None:
+            # A decision names its own model and has no schema; what it has to
+            # disclose is where the request goes and what the mapping wrote.
+            notes.append(
+                "a decision is sent to the Decisions API (POST /decisions) through "
+                "the client's generic request method: openai 2.32.0 has no typed "
+                "decisions resource. It runs on the call's model=, else "
+                f"{DECISIONS_MODEL}, and not on this connection's chat model"
+            )
+            notes.extend(decision_notes(request.decision))
+            return replace(receipt, notes=tuple(notes))
         if not (request.model or request.connection.model):
             notes.append(self.no_model_message.format(name=request.connection.name))
         notes.extend(self.strict_schema_notes(request))
@@ -1225,7 +1247,12 @@ class OpenAIAPIAdapter(Adapter):
         the client is built and therefore before anything is sent: a credential
         that no longer resolves, and a run with no model anywhere. Neither is a
         vendor failure, so neither is a terminal event.
+
+        A request carrying a ``decision`` (:meth:`Bridge.decide`) is a different
+        call on a different endpoint and goes to :meth:`_decide`.
         """
+        if request.decision is not None:
+            return self._decide(request)
         if not (request.model or request.connection.model):
             raise PreflightFailed(
                 self.no_model_message.format(name=request.connection.name)
@@ -1249,6 +1276,105 @@ class OpenAIAPIAdapter(Adapter):
             # this adapter built for this run -- see ``interrupt_client``.
             cancel.on_cancel(lambda: interrupt_client(client))
         return RunStream(self._loop(client, request, cancel), cancel.cancel)
+
+    # --- decisions (2026-12-15) -------------------------------------------------
+
+    #: The model :meth:`Bridge.decide` uses when the call names none. Read by
+    #: the bridge, so the receipt and the ledger name the model that runs.
+    decision_model: ClassVar[str | None] = DECISIONS_MODEL
+
+    def check_request(self, request: RunRequest) -> None:
+        """Refuse what only the request can show, before the preflight.
+
+        A decision with more questions than one request takes is the caller's
+        mistake, and is raised where the caller's mistakes are.
+        """
+        super().check_request(request)
+        decision = request.decision
+        if decision is not None and len(decision.questions) > MAX_QUESTIONS:
+            raise ValueError(
+                f"the Decisions API takes at most {MAX_QUESTIONS} questions in one "
+                f"request, and this call has {len(decision.questions)}"
+            )
+
+    def _decide(self, request: RunRequest) -> Iterator[AgentEvent]:
+        """One Decisions API call: a usage report, the answers, a terminal.
+
+        The request goes through the client's generic ``post`` because
+        ``openai`` 2.32.0 has no typed ``decisions`` resource; see
+        :mod:`modelpass.adapters.openai_decisions`. Everything about the client
+        is what a chat run gets: the connection's key, its base URL, no retry.
+        """
+        decision = request.decision
+        assert decision is not None
+        model = request.model or DECISIONS_MODEL
+        try:
+            client = self._client(request.connection)
+        except SubpassError:
+            raise
+        except Exception as exc:  # pragma: no cover - defensive: a client constructor
+            raise VendorRunFailed(
+                f"the {_PACKAGE} client could not be constructed: {type(exc).__name__}: {exc}"
+            ) from exc
+        cancel = RunCancel()
+        self._runs.add(cancel)
+        if self._owns_clients:
+            cancel.on_cancel(lambda: interrupt_client(client))
+        body = decision_request_body(model, decision)
+        return RunStream(self._decision_call(client, body, decision, cancel), cancel.cancel)
+
+    def _decision_call(
+        self, client: Any, body: Mapping[str, Any], decision: Any, cancel: RunCancel
+    ) -> Iterator[AgentEvent]:
+        if cancel.is_set():
+            yield _bare_terminal(TerminalStatus.CANCELLED, "cancelled by caller", self.runtime)
+            return
+        try:
+            payload = client.post(DECISIONS_PATH, body=body, cast_to=object)
+        except SubpassError:
+            raise
+        except Exception as exc:
+            if cancel.is_set():
+                yield _bare_terminal(
+                    TerminalStatus.CANCELLED, "cancelled by caller", self.runtime
+                )
+                return
+            code, after = vendor_error_facts(exc)
+            status, reason = _vendor_failure(exc)
+            yield _bare_terminal(
+                status, reason, self.runtime, status_code=code, retry_after=after
+            )
+            return
+        finally:
+            if self._owns_clients:
+                with contextlib.suppress(Exception):
+                    client.close()
+        if cancel.is_set():
+            yield _bare_terminal(TerminalStatus.CANCELLED, "cancelled by caller", self.runtime)
+            return
+        if not isinstance(payload, Mapping):
+            yield _bare_terminal(
+                TerminalStatus.ERROR,
+                "the endpoint answered with a body that is not a JSON object",
+                self.runtime,
+            )
+            return
+        # Usage first: the call was billed whether or not its answers can be read.
+        yield UsageEvent(
+            usage=decision_token_usage(payload.get("usage")), scope=UsageScope.DELTA
+        )
+        try:
+            answers = read_decision_answers(decision, payload.get("answers"))
+        except ValueError as exc:
+            yield _bare_terminal(
+                TerminalStatus.ERROR,
+                f"the endpoint's answers could not be read: {exc}",
+                self.runtime,
+            )
+            return
+        served = payload.get("model")
+        yield DecisionEvent(answers=answers, model=served if isinstance(served, str) else None)
+        yield _bare_terminal(TerminalStatus.OK, None, self.runtime)
 
     def _loop(self, client: Any, request: RunRequest, cancel: RunCancel) -> Iterator[AgentEvent]:
         items = input_items(request)
@@ -1383,7 +1509,12 @@ class OpenAIAPIAdapter(Adapter):
         difference is the tool loop: a coroutine handler is awaited here, on the
         loop that called ``achat``. :meth:`run` is unchanged and is not
         re-implemented over this.
+
+        A decision has no tool loop to await, so it takes the base class's
+        worker thread over :meth:`run`.
         """
+        if request.decision is not None:
+            return super().arun(request)
         if not (request.model or request.connection.model):
             raise PreflightFailed(
                 self.no_model_message.format(name=request.connection.name)

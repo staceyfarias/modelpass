@@ -49,8 +49,9 @@ work landed.
     header. `modelpass connect typesafe --api-key-env NAME --model jev-latest`
     writes a connection.
   - `Capability.DECISIONS` (`decisions`) is `supported` on `typesafe-api`,
-    live-verified 2026-12-15 against `jev-1.14.0`, and a checked `unsupported` on
-    every other runtime, where `decide` is refused before anything is sent.
+    live-verified 2026-12-15 against `jev-1.14.0`, and on `openai-api` (below);
+    it is a checked `unsupported` on every other runtime, where `decide` is
+    refused before anything is sent.
     Nothing emulates a decision model with a chat model. On `typesafe-api`,
     `chat` and nearly every other cell are checked absences, so `chat`, `ask`
     and the session constructors are refused there.
@@ -60,6 +61,24 @@ work landed.
     the event; a consumer that exhausts either will see it.
   - The live half is `tests/live/test_typesafe_api_live.py`, gated on
     `SUBPASS_LIVE_TESTS=1` and `MODELPASS_LIVE_TYPESAFE_API_KEY`.
+- **`Bridge.decide` on `openai-api`: OpenAI's Decisions API** (2026-12-15). The
+  same call and the same `Decision`, over `POST /v1/decisions`. On offline
+  evidence; no live call has been made.
+  - A decision runs on `gpt-6-luna` unless the call passes `model=`, and not on
+    the connection's chat model. The receipt and the run log name it.
+  - `openai` 2.32.0 has no typed `decisions` resource, so the request goes
+    through the client's generic `post`, with the connection's key, its base
+    URL and no retry.
+  - `RefusedAnswer` is new: the API may decline one question while answering
+    the rest. That question's answer is a `RefusedAnswer`, the run is `ok`, and
+    `Decision.answers` may now hold one. `typesafe-api` never returns it.
+  - A `YesNo`'s `yes` / `no` descriptions have no field on this API and are
+    appended to its instructions; a JSON-object state goes as an `input_json`
+    part and any other array as JSON text. The receipt says each.
+  - More than 400 questions in one call is a `ValueError` before the preflight.
+  - `openai-compatible` does not inherit the path.
+  - The live half is `tests/live/test_openai_decisions_live.py`, gated on
+    `SUBPASS_LIVE_TESTS=1` and `MODELPASS_LIVE_OPENAI_API_KEY`.
 - **Audio input on `openai-sdk`** (2026-12-14). `AudioBlock` is a new content
   block (raw `data`, `media_type` defaulting to `audio/wav`, `title`,
   `from_path`, `coerce`/`to_dict` with `type: "audio"`, `summary()`), user

@@ -284,15 +284,15 @@ def test_an_api_runtime_takes_a_key_and_not_a_subscription(runtime):
 #: ``audio_input`` is a checked absence on every API row (2026-12-14): no API
 #: adapter has an audio channel, and each refuses an AudioBlock before sending
 #: (tests/test_audio_blocks.py).
-#: ``decisions`` is a checked absence on every chat API row (2026-12-15): none
-#: of their adapters sends a decision request, and ``Bridge.decide`` refuses
-#: before anything is sent (tests/test_decisions.py).
+#: ``decisions`` is a checked absence on ``openai-compatible`` and ``google-api``
+#: (2026-12-15): neither adapter sends a decision request, and ``Bridge.decide``
+#: refuses before anything is sent (tests/test_decisions.py). ``openai-api`` has
+#: the cell (tests/test_decisions_openai.py).
 EXPECTED_UNSUPPORTED_BY_RUNTIME = {
     Runtime.OPENAI_API: {
         Capability.CACHE_BREAKPOINTS,
         Capability.DOCUMENT_INPUT,
         Capability.AUDIO_INPUT,
-        Capability.DECISIONS,
     },
     # The six native-web cells join it here (2026-11-18): the adapter sends no
     # web tool on this shape and ``web=`` is refused before anything is sent

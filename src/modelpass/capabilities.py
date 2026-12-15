@@ -736,12 +736,12 @@ for _runtime in STATIC_TABLE:
 #: offline tests. The exec transport narrows it back (OpenAIAdapter._EXEC_SUPPORT).
 STATIC_TABLE[Runtime.OPENAI_SDK][Capability.AUDIO_INPUT] = Support.SUPPORTED
 
-#: Decisions (2026-12-15). One ``supported`` cell, ``typesafe-api``, and every
-#: other one a checked ``unsupported`` in the sense ``document_input`` and
-#: ``audio_input`` already use: what was read is modelpass's own adapter, which
-#: on those rows sends no decision request, so ``Bridge.decide`` refuses before
-#: anything is sent. It is not a claim that the vendor has no decision endpoint
-#: -- OpenAI ships one, and the ``openai-api`` note says so.
+#: Decisions (2026-12-15). Two ``supported`` cells, ``typesafe-api`` and
+#: ``openai-api``, and every other one a checked ``unsupported`` in the sense
+#: ``document_input`` and ``audio_input`` already use: what was read is
+#: modelpass's own adapter, which on those rows sends no decision request, so
+#: ``Bridge.decide`` refuses before anything is sent. It is not a claim that
+#: the vendor has no decision endpoint.
 for _runtime in STATIC_TABLE:
     STATIC_TABLE[_runtime][Capability.DECISIONS] = Support.UNSUPPORTED
 
@@ -765,6 +765,11 @@ for _capability in Capability:
         Support.SUPPORTED if _capability in _TYPESAFE_SUPPORTED else Support.UNSUPPORTED
     )
 STATIC_TABLE[Runtime.TYPESAFE_API][Capability.CACHE_AUTOMATIC] = Support.UNVERIFIED
+
+#: ``openai-api`` (2026-12-15): OpenAI's Decisions API, reached through the same
+#: client the chat path uses. Offline evidence only; its note says what was
+#: read and what holds it.
+STATIC_TABLE[Runtime.OPENAI_API][Capability.DECISIONS] = Support.SUPPORTED
 
 #: Where the ``typesafe-api`` evidence was read, said once.
 _TYPESAFE_READ = (
@@ -858,17 +863,33 @@ _DECISIONS_UNSUPPORTED_NOTE = (
     "(tests/test_decisions.py::test_decide_is_refused_on_every_runtime_without_"
     "the_cell). modelpass does not emulate a decision model with a chat model: "
     "a schema-bound chat answer carries no probabilities. Use a typesafe-api "
-    "connection"
+    "or openai-api connection"
 )
 
-#: ``openai-api`` has a vendor endpoint modelpass has not built against.
+#: ``openai-api``: the second decision runtime, and the first on a chat row.
 _OPENAI_DECISIONS_NOTE = (
-    f"{_DECISIONS_UNSUPPORTED_NOTE}. The vendor does ship one: OpenAI's Decisions "
-    "guide (developers.openai.com/api/docs/guides/decisions, read 2026-12-15) "
-    "describes POST /v1/decisions on gpt-6-luna with predicate, choice and score "
-    "questions, reached as client.decisions.create. Whether openai 2.32.0, the "
-    "version this adapter is pinned to, carries that method has not been read. "
-    "The cell moves with an adapter path, a test and that read"
+    "**supported (2026-12-15), on offline evidence; no live call has been made.** "
+    "What modelpass does: bridge.decide() sends one POST /decisions carrying "
+    "model, input and the questions in order -- YesNo as 'predicate', Choice as "
+    "'choice' with choices [{value, description?}], Score as 'score' with levels "
+    "[{label}] -- each with the caller's name, and reads the answers back in "
+    "question order, checking each echoed name "
+    "(tests/test_decisions_openai.py::test_openai_sends_each_question_in_the_"
+    "vendors_shape and test_openai_answers_come_back_under_the_callers_names). "
+    "A JSON-object state goes as an input_json part; a yes/no description has no "
+    "field on this API and is appended to the instructions, which the receipt "
+    "says. A per-question 'refusal' becomes a RefusedAnswer and is not an error. "
+    "What the vendor takes: OpenAI's 'Create a decision' reference "
+    "(developers.openai.com/api/reference/resources/decisions/methods/create) and "
+    "Decisions guide, read 2026-12-15, which state that only gpt-6-luna is "
+    "supported; a call that names no model runs on that one and not on the "
+    "connection's chat model. openai 2.32.0, the pinned SDK, has no typed "
+    "decisions resource (read 2026-12-15), so the request goes through the "
+    "client's generic post(), which test_the_real_client_posts_to_v1_decisions_"
+    "with_the_connections_key drives against a mock transport: the connection's "
+    "key, its base URL, no retry. That input_tokens includes the cached and "
+    "cache-write counts is read from the field names, not observed. The live "
+    "half is tests/live/test_openai_decisions_live.py (marker `live`, owner-run)"
 )
 
 #: The note every runtime without an audio channel carries for ``audio_input``.

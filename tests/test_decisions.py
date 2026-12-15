@@ -662,8 +662,13 @@ def _connection_for(runtime: Runtime) -> Connection:
     )
 
 
+#: The runtimes that have a decision endpoint modelpass drives. ``openai-api``
+#: joined on 2026-12-15 (tests/test_decisions_openai.py).
+DECISION_RUNTIMES = (Runtime.OPENAI_API, Runtime.TYPESAFE_API)
+
+
 @pytest.mark.parametrize(
-    "runtime", [r for r in Runtime if r is not Runtime.TYPESAFE_API], ids=lambda r: r.value
+    "runtime", [r for r in Runtime if r not in DECISION_RUNTIMES], ids=lambda r: r.value
 )
 def test_decide_is_refused_on_every_runtime_without_the_cell(tmp_path, runtime):
     store = ConnectionStore(tmp_path / "modelpass-home")
@@ -779,18 +784,15 @@ def test_the_typesafe_row_is_three_supported_cells_and_checked_absences():
     assert "test_typesafe_sends_each_question_in_the_vendors_shape" in decisions
 
 
-def test_decisions_is_supported_on_typesafe_api_only_with_dated_notes():
+def test_decisions_is_supported_on_the_two_decision_runtimes_with_dated_notes():
     registry = CapabilityRegistry()
-    assert registry.runtimes_supporting(Capability.DECISIONS) == (Runtime.TYPESAFE_API,)
+    assert set(registry.runtimes_supporting(Capability.DECISIONS)) == set(DECISION_RUNTIMES)
     for runtime in Runtime:
-        if runtime is Runtime.TYPESAFE_API:
-            continue
-        assert registry.support(runtime, Capability.DECISIONS) is Support.UNSUPPORTED
         note = registry.note(runtime, Capability.DECISIONS) or ""
         assert "2026-12-15" in note, runtime
-    # The vendor that does ship one says so, and says what is not yet known.
-    openai = registry.note(Runtime.OPENAI_API, Capability.DECISIONS) or ""
-    assert "/v1/decisions" in openai and "has not been read" in openai
+        if runtime in DECISION_RUNTIMES:
+            continue
+        assert registry.support(runtime, Capability.DECISIONS) is Support.UNSUPPORTED
 
 
 def test_the_preflight_says_how_the_request_is_made_and_sends_nothing(tmp_path):
