@@ -29,6 +29,37 @@ work landed.
 
 ### Added
 
+- **`Bridge.decide` and the `typesafe-api` runtime** (2026-12-15). A decision
+  model answers typed questions about a block of state with probabilities and
+  generates no text, so it has its own door: `bridge.decide(connection, state,
+  questions)` and `adecide`, returning a frozen `Decision`. The questions are
+  `YesNo`, `Choice` (2 to 255 options) and `Score` (2 to 10 ordered levels); the
+  answers are `YesNoAnswer` (a probability), `ChoiceAnswer` and `ScoreAnswer`,
+  under the caller's own names and in the caller's order. modelpass applies no
+  threshold. A decision is one run through the existing pipeline, so it has the
+  receipt, the stamped terminal, the run-log line, token guards, `timeout=` and
+  the retry verdict; an ending that is not `ok` raises, as on `ask`. No failover
+  is followed from a decision.
+  - `Runtime.TYPESAFE_API` (`typesafe-api`, vendor `typesafe`) drives TypeSafe's
+    `POST /v1/systemone` (Jev), read from the vendor's OpenAPI document 0.2.0 on
+    2026-12-15. It needs no extra: the request is one JSON POST made with the
+    standard library, once, with no redirect followed. Proxy environment
+    variables are not read on this runtime. `box` questions and image assets are
+    not sent. `options={"long_context": True}` sends the vendor's long-context
+    header. `modelpass connect typesafe --api-key-env NAME --model jev-latest`
+    writes a connection.
+  - `Capability.DECISIONS` (`decisions`) is `supported` on `typesafe-api`, on
+    offline evidence with no live call made, and a checked `unsupported` on
+    every other runtime, where `decide` is refused before anything is sent.
+    Nothing emulates a decision model with a chat model. On `typesafe-api`,
+    `chat` and nearly every other cell are checked absences, so `chat`, `ask`
+    and the session constructors are refused there.
+  - `DecisionEvent` (`type: "decision"`) is a new event, emitted once before the
+    terminal of a decision run and by no chat run. `RunRequest.decision` is new
+    and `None` on every chat call. `EVENT_TYPES` and the `AgentEvent` union gain
+    the event; a consumer that exhausts either will see it.
+  - The live half is `tests/live/test_typesafe_api_live.py`, gated on
+    `SUBPASS_LIVE_TESTS=1` and `MODELPASS_LIVE_TYPESAFE_API_KEY`.
 - **Audio input on `openai-sdk`** (2026-12-14). `AudioBlock` is a new content
   block (raw `data`, `media_type` defaulting to `audio/wav`, `title`,
   `from_path`, `coerce`/`to_dict` with `type: "audio"`, `summary()`), user

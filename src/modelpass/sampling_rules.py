@@ -234,6 +234,14 @@ _AGENT_SOURCE = (
 #: so nothing has been driven and the capability cells stay ``unverified``. The
 #: rules row still says "nothing accepted", which is the safe direction: it
 #: drops a field and reports it rather than sending one nobody has checked.
+_TYPESAFE_SOURCE = (
+    "a decision endpoint generates no text, so there is nothing to sample: "
+    "TypeSafe's SystemOneRequest is model, state, questions and assets, with no "
+    "temperature, top_p, top_k, output ceiling or reasoning field "
+    "(https://api.typesafe.ai/openapi.json, version 0.2.0, read 2026-12-15). The "
+    "row accepts nothing, and bridge.decide() takes no sampling argument"
+)
+
 _UNBUILT_SOURCE = (
     "no adapter exists for this runtime yet, so nothing about it has been "
     "driven. The row accepts nothing, which reports a dropped field rather than "
@@ -552,6 +560,10 @@ _TABLE: dict[Runtime, tuple[SamplingRules, tuple[tuple[str, dict[str, Any]], ...
     ),
     Runtime.OPENAI_SDK: (
         SamplingRules(runtime=Runtime.OPENAI_SDK, verified=True, source=_AGENT_SOURCE),
+        (),
+    ),
+    Runtime.TYPESAFE_API: (
+        SamplingRules(runtime=Runtime.TYPESAFE_API, verified=True, source=_TYPESAFE_SOURCE),
         (),
     ),
     Runtime.GOOGLE_CLI: (

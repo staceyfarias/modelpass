@@ -238,7 +238,11 @@ def test_audio_is_refused_outside_a_user_message(role):
 
 
 @pytest.mark.parametrize(
-    "runtime", [r for r in Runtime if r is not Runtime.OPENAI_SDK], ids=lambda r: r.value
+    "runtime",
+    # ``typesafe-api`` has no chat at all, so a chat call there is refused on
+    # the ``chat`` cell before the audio one is reached (tests/test_decisions.py).
+    [r for r in Runtime if r not in (Runtime.OPENAI_SDK, Runtime.TYPESAFE_API)],
+    ids=lambda r: r.value,
 )
 def test_a_runtime_with_no_audio_channel_refuses_before_any_network(tmp_path, runtime):
     bridge, fake = _bridge(tmp_path, _connection_for(runtime))

@@ -382,9 +382,14 @@ def test_the_pending_api_runtimes_keep_their_cells_unverified():
     """
     registry = CapabilityRegistry()
     driven = {Runtime.ANTHROPIC_API, Runtime.OPENAI_API, Runtime.GOOGLE_API}
-    for runtime in sorted(API_RUNTIMES - driven, key=str):
+    # ``typesafe-api`` is not pending either (2026-12-15): a decision endpoint
+    # generates no text, so both cells are a checked absence.
+    decision_only = {Runtime.TYPESAFE_API}
+    for runtime in sorted(API_RUNTIMES - driven - decision_only, key=str):
         for capability in (Capability.SAMPLING_CONTROLS, Capability.MAX_OUTPUT_TOKENS):
             assert registry.support(runtime, capability) is Support.UNVERIFIED
+    for capability in (Capability.SAMPLING_CONTROLS, Capability.MAX_OUTPUT_TOKENS):
+        assert registry.support(Runtime.TYPESAFE_API, capability) is Support.UNSUPPORTED
 
 
 def test_the_google_api_cells_moved_and_name_what_moved_them():

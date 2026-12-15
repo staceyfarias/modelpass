@@ -95,6 +95,7 @@ from typing import Any, ClassVar, Protocol, runtime_checkable
 
 from ..capabilities import Capability, Support, VerifyReport
 from ..connections import Connection
+from ..decisions import DecisionRequest
 from ..errors import AdapterNotImplemented, CapabilityNotSupported, DocumentRejected
 from ..preflight import CacheEligibility, ModelListProbe, PreflightPlan, Receipt
 from ..runtimes import Runtime
@@ -262,6 +263,12 @@ class RunRequest:
     #: arranges these for itself: ``messages`` are arranged for this connection.
     written_messages: tuple[Message, ...] = ()
     web: WebOptions | None = None
+    #: The state and typed questions of a :meth:`Bridge.decide
+    #: <modelpass.bridge.Bridge.decide>` call (2026-12-15), and ``None`` on
+    #: every chat call. A request carrying one has no ``messages``: a decision
+    #: is not a conversation. Gated on the ``decisions`` cell before an adapter
+    #: sees it, like ``tools`` and ``schema``.
+    decision: DecisionRequest | None = None
 
     @property
     def runtime(self) -> Runtime:

@@ -78,6 +78,7 @@ ALLOWED_ENV_PASSTHROUGH: dict[Runtime, frozenset[str]] = {
     Runtime.OPENAI_API: frozenset(),
     Runtime.GOOGLE_API: frozenset(),
     Runtime.OPENAI_COMPATIBLE: frozenset(),
+    Runtime.TYPESAFE_API: frozenset(),
 }
 
 #: Runtimes that cannot be used without a ``baseUrl``: there is no default

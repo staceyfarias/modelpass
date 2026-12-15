@@ -39,8 +39,11 @@ def test_an_api_runtime_does_not_claim_chat_until_its_adapter_lands():
     driven = (Runtime.ANTHROPIC_API, Runtime.OPENAI_API, Runtime.GOOGLE_API)
     for runtime in driven:
         assert registry.support(runtime, Capability.CHAT) is Support.SUPPORTED
+    # ``typesafe-api`` never claims chat at all (2026-12-15): it is a decision
+    # endpoint, and the cell is a checked ``unsupported``, not a pending one.
+    assert registry.support(Runtime.TYPESAFE_API, Capability.CHAT) is Support.UNSUPPORTED
     for runtime in API_RUNTIMES:
-        if runtime in driven:
+        if runtime in driven or runtime is Runtime.TYPESAFE_API:
             continue
         assert registry.support(runtime, Capability.CHAT) is Support.UNVERIFIED
         assert "adapter ticket" in (registry.note(runtime, Capability.CHAT) or "")

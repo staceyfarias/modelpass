@@ -86,6 +86,8 @@ def test_the_four_api_runtimes_exist_with_their_wire_values():
         Runtime.OPENAI_API,
         Runtime.GOOGLE_API,
         Runtime.OPENAI_COMPATIBLE,
+        # The decision endpoint (2026-12-15): an API runtime that has no chat.
+        Runtime.TYPESAFE_API,
     }
     assert API_RUNTIMES.isdisjoint(AGENT_RUNTIMES)
     assert set(API_RUNTIMES) | set(AGENT_RUNTIMES) == set(Runtime)
@@ -282,11 +284,15 @@ def test_an_api_runtime_takes_a_key_and_not_a_subscription(runtime):
 #: ``audio_input`` is a checked absence on every API row (2026-12-14): no API
 #: adapter has an audio channel, and each refuses an AudioBlock before sending
 #: (tests/test_audio_blocks.py).
+#: ``decisions`` is a checked absence on every chat API row (2026-12-15): none
+#: of their adapters sends a decision request, and ``Bridge.decide`` refuses
+#: before anything is sent (tests/test_decisions.py).
 EXPECTED_UNSUPPORTED_BY_RUNTIME = {
     Runtime.OPENAI_API: {
         Capability.CACHE_BREAKPOINTS,
         Capability.DOCUMENT_INPUT,
         Capability.AUDIO_INPUT,
+        Capability.DECISIONS,
     },
     # The six native-web cells join it here (2026-11-18): the adapter sends no
     # web tool on this shape and ``web=`` is refused before anything is sent
@@ -302,11 +308,13 @@ EXPECTED_UNSUPPORTED_BY_RUNTIME = {
         Capability.WEB_CACHED,
         Capability.WEB_DOMAINS,
         Capability.RESEARCH_JOBS,
+        Capability.DECISIONS,
     },
     Runtime.GOOGLE_API: {
         Capability.CACHE_BREAKPOINTS,
         Capability.DOCUMENT_INPUT,
         Capability.AUDIO_INPUT,
+        Capability.DECISIONS,
     },
 }
 
@@ -322,7 +330,15 @@ DRIVEN = (Runtime.ANTHROPIC_API, Runtime.OPENAI_API, Runtime.GOOGLE_API)
 #: whose static row stays unverified **by construction** -- the runtime names a
 #: shape, and what answers is whatever the connection's baseUrl points at, so the
 #: cells move per install through ``refine()`` rather than in this table.
-UNDRIVEN = tuple(r for r in sorted(API_RUNTIMES) if r not in DRIVEN)
+#:
+#: ``typesafe-api`` is in neither list (2026-12-15). Its row is not a set of
+#: open questions: it is a decision endpoint with no chat, so nearly every cell
+#: is a checked absence read off the vendor's OpenAPI document, and
+#: tests/test_decisions.py asserts it cell by cell.
+DECISION_ONLY = (Runtime.TYPESAFE_API,)
+UNDRIVEN = tuple(
+    r for r in sorted(API_RUNTIMES) if r not in DRIVEN and r not in DECISION_ONLY
+)
 
 
 @pytest.mark.parametrize("runtime", UNDRIVEN)
@@ -378,6 +394,11 @@ def test_every_cell_that_is_not_unverified_carries_dated_evidence(runtime):
             # what would move it the same way the ticketed cells do.
             assert "unimplemented" in note
             assert "recorded live drive" in note
+            continue
+        if runtime in DECISION_ONLY:
+            # One open cell on this row, and its note says what is not known.
+            assert capability is Capability.CACHE_AUTOMATIC
+            assert "nobody here has observed" in note
             continue
         if runtime in DRIVEN:
             # These rows have an adapter, so "nobody has driven it" is no longer

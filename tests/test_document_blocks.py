@@ -333,7 +333,11 @@ def _bridge(tmp_path: Path, conn: Connection, script=()) -> tuple[Bridge, FakeAd
 
 
 @pytest.mark.parametrize(
-    "runtime", [r for r in Runtime if r not in DOCUMENT_RUNTIMES], ids=lambda r: r.value
+    "runtime",
+    # ``typesafe-api`` has no chat at all, so a chat call there is refused on
+    # the ``chat`` cell before the document one is reached (tests/test_decisions.py).
+    [r for r in Runtime if r not in DOCUMENT_RUNTIMES and r is not Runtime.TYPESAFE_API],
+    ids=lambda r: r.value,
 )
 def test_a_runtime_with_no_document_channel_refuses_before_any_network(
     tmp_path, runtime

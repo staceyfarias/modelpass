@@ -81,6 +81,16 @@ ADAPTER_REGISTRY: dict[Runtime, AdapterEntry] = {
         extra="openai-api",
         package="openai",
     ),
+    # A decision endpoint (2026-12-15). No extra and no package: the whole
+    # surface is one JSON POST, made with the standard library, so the adapter
+    # is always available and ``RuntimeNotAvailable`` cannot be raised for it.
+    # The two strings are here because the entry's shape asks for them.
+    Runtime.TYPESAFE_API: AdapterEntry(
+        module="modelpass.adapters.typesafe_api",
+        attribute="TypeSafeAPIAdapter",
+        extra="none",
+        package="nothing",
+    ),
 }
 
 

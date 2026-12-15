@@ -101,6 +101,8 @@ from .connections import (
     QuotaPolicy,
     groups_of,
 )
+from .decisions import Answer as DecisionAnswer
+from .decisions import Decision, DecisionRequest, Question
 from .errors import (
     AdapterFailed,
     AuthModeMismatch,
@@ -142,6 +144,7 @@ from .types import (
     AgentEvent,
     AuthMode,
     ContentBlock,
+    DecisionEvent,
     FailoverEvent,
     InputSupport,
     Message,
@@ -440,6 +443,69 @@ class _Collected:
         if not values:
             return None
         return tuple(dict.fromkeys(item for batch in values for item in batch))
+
+
+class _DecisionCollected:
+    """A decision run's stream, drained into one :class:`Decision`.
+
+    The twin of :class:`_Collected` for :meth:`Bridge.decide` and
+    :meth:`Bridge.adecide`, which differ in how they drive the stream and in
+    nothing else.
+    """
+
+    def __init__(self) -> None:
+        self.events: list[AgentEvent] = []
+        self.answers: DecisionEvent | None = None
+        self.receipt: Receipt | None = None
+        self.terminal: TerminalEvent | None = None
+
+    def absorb(self, event: AgentEvent) -> None:
+        self.events.append(event)
+        if isinstance(event, ReceiptEvent):
+            self.receipt = event.receipt
+        elif isinstance(event, DecisionEvent):
+            self.answers = event
+        elif isinstance(event, TerminalEvent):
+            self.terminal = event
+
+    def decision(self, request: RunRequest) -> Decision:
+        """The collected decision, or the exception an unfinished run deserves."""
+        connection = request.connection.name
+        terminal = self.terminal
+        receipt = self.receipt
+        if terminal is None or receipt is None:
+            missing = "terminal" if terminal is None else "receipt"
+            raise AdapterFailed(
+                f"the stream for connection {connection!r} ended without a "
+                f"{missing} event, which the stream contract guarantees"
+            )
+        if terminal.status is not TerminalStatus.OK:
+            raise VendorRunFailed(
+                terminal.reason
+                or f"the run ended {terminal.status.value} with no reason given"
+            ).with_terminal(terminal)
+        asked = [name for name, _ in (request.decision.questions if request.decision else ())]
+        answers: Mapping[str, DecisionAnswer] = (
+            self.answers.answers if self.answers is not None else {}
+        )
+        if self.answers is None or list(answers) != asked:
+            # An ok run that did not answer exactly what was asked is a broken
+            # adapter, and returning what it did send would look like a
+            # complete decision.
+            raise AdapterFailed(
+                f"the run for connection {connection!r} ended ok without one "
+                "answer per question, which a decision run guarantees"
+            ).with_terminal(terminal)
+        return Decision(
+            answers=dict(answers),
+            usage=terminal.usage,
+            receipt=receipt,
+            status=terminal.status,
+            connection=terminal.connection,
+            model=self.answers.model,
+            reason=terminal.reason,
+            events=tuple(self.events),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -2294,6 +2360,203 @@ class Bridge:
             collected.absorb(event)
         return collected.answer(
             connection=self._resolve(connection).name, schema=schema
+        )
+
+    # --- the decision door (2026-12-15) ----------------------------------------
+
+    def decide(
+        self,
+        connection: Connection | str,
+        state: Any,
+        questions: Mapping[str, Question | Mapping[str, Any]],
+        *,
+        model: str | None = None,
+        expect_auth_mode: AuthMode | str | None = None,
+        guards: Guards | None = None,
+        stop_at_tokens: int | None = None,
+        warn_at_tokens: int | None = None,
+        options: Mapping[str, Any] | None = None,
+        timeout: Timeout | float | None = None,
+    ) -> Decision:
+        """Ask a decision model typed questions about ``state``::
+
+            decision = bridge.decide(
+                "typesafe-api",
+                ticket_text,
+                {
+                    "urgent": YesNo("Does this need a reply today?"),
+                    "queue": Choice("Which team owns this?", ["billing", "tech"]),
+                },
+            )
+            decision["urgent"].probability     # 0.93
+            decision["queue"].choice           # "billing"
+
+        A different call from :meth:`chat`, for a different kind of model: one
+        that returns a typed answer with probabilities for each question and
+        generates no text. ``state`` is what the questions are about, a string
+        or a JSON object or array. ``questions`` maps names you choose to
+        :class:`~modelpass.decisions.YesNo`, :class:`~modelpass.decisions.Choice`
+        or :class:`~modelpass.decisions.Score`; the answers come back under the
+        same names, in the same order, on a frozen
+        :class:`~modelpass.decisions.Decision`.
+
+        **What is the same as** :meth:`ask`: the receipt, the token guards, the
+        timeout, the run-log line, the retry verdict, and the rule that an
+        ending that is not ``ok`` raises (:class:`~modelpass.errors.GuardStop`,
+        :class:`~modelpass.errors.QuotaExhausted`,
+        :class:`~modelpass.errors.VendorRunFailed`,
+        :class:`~modelpass.errors.RunTimedOut`) and never returns a partial
+        answer. It is one run through the same pipeline.
+
+        **What is different:**
+
+        * **Gated on the ``decisions`` cell**, before the preflight. A runtime
+          without it is refused with
+          :class:`~modelpass.errors.CapabilityNotSupported`; nothing emulates a
+          decision model with a chat model.
+        * **No threshold is applied.** A yes/no answer is a probability.
+        * **No failover.** A configured ``onQuotaExhausted.failover`` is not
+          followed: the target would have to be a decision runtime asked the
+          same questions, and nothing has established that two decision models
+          are interchangeable. An exhausted allowance raises.
+        * **A token guard reports after the fact.** The call is one request and
+          its usage arrives with its answers, so ``stop_at_tokens`` cannot
+          interrupt it; a call that crossed the ceiling raises ``GuardStop``.
+
+        ``connection``, ``state`` and ``questions`` may be positional.
+        """
+        plan = self._plan_decision(
+            connection=connection,
+            state=state,
+            questions=questions,
+            model=model,
+            expect_auth_mode=expect_auth_mode,
+            guards=guards,
+            stop_at_tokens=stop_at_tokens,
+            warn_at_tokens=warn_at_tokens,
+            options=options,
+            timeout=timeout,
+        )
+        collected = _DecisionCollected()
+        for event in self._stream(plan.prepared(self._receipt_for(plan))):
+            collected.absorb(event)
+        return collected.decision(plan.request)
+
+    async def adecide(
+        self,
+        connection: Connection | str,
+        state: Any,
+        questions: Mapping[str, Question | Mapping[str, Any]],
+        *,
+        model: str | None = None,
+        expect_auth_mode: AuthMode | str | None = None,
+        guards: Guards | None = None,
+        stop_at_tokens: int | None = None,
+        warn_at_tokens: int | None = None,
+        options: Mapping[str, Any] | None = None,
+        timeout: Timeout | float | None = None,
+    ) -> Decision:
+        """:meth:`decide`, awaited. Same arguments, gates, receipt and errors.
+
+        The caller's mistakes are raised before the first ``await``; the
+        request itself runs on a worker thread, so the loop is not blocked on
+        it.
+        """
+        plan = self._plan_decision(
+            connection=connection,
+            state=state,
+            questions=questions,
+            model=model,
+            expect_auth_mode=expect_auth_mode,
+            guards=guards,
+            stop_at_tokens=stop_at_tokens,
+            warn_at_tokens=warn_at_tokens,
+            options=options,
+            timeout=timeout,
+        )
+        collected = _DecisionCollected()
+        async for event in self._astream(plan):
+            collected.absorb(event)
+        return collected.decision(plan.request)
+
+    def _plan_decision(
+        self,
+        *,
+        connection: Connection | str,
+        state: Any,
+        questions: Mapping[str, Question | Mapping[str, Any]],
+        model: str | None,
+        expect_auth_mode: AuthMode | str | None,
+        guards: Guards | None,
+        stop_at_tokens: int | None,
+        warn_at_tokens: int | None,
+        options: Mapping[str, Any] | None,
+        timeout: Timeout | float | None,
+    ) -> _CallPlan:
+        """Everything :meth:`decide` does before the preflight.
+
+        The decision twin of :meth:`_plan`, and deliberately not that method
+        with a flag: a decision has no messages, tools, schema, sampling, web
+        or prompt cache, so most of what ``_plan`` normalizes and gates does not
+        exist here. What it shares is the order -- resolve, the enabled check,
+        the caller's own mistakes, the capability gate, the auth assertion, the
+        guards -- and the plan object both faces pump.
+        """
+        resolved = self._resolve(connection)
+        if not resolved.enabled:
+            raise ConnectionDisabled(resolved.name)
+        decision = DecisionRequest.build(state, questions)
+        registry = self.registry_for(resolved)
+        support = registry.support(resolved.runtime, Capability.DECISIONS)
+        if support is not Support.SUPPORTED:
+            raise CapabilityNotSupported(
+                str(resolved.runtime),
+                str(Capability.DECISIONS),
+                str(support),
+                registry.note(resolved.runtime, Capability.DECISIONS) or "",
+            )
+        if expect_auth_mode is not None:
+            expected = AuthMode(expect_auth_mode)
+            if resolved.auth_mode is not expected:
+                raise AuthModeMismatch(
+                    str(expected), str(resolved.auth_mode), resolved.name
+                )
+        if resolved.auth_mode not in runtime_auth_modes(resolved.runtime, self.registry):
+            raise AuthModeMismatch(
+                str(resolved.auth_mode),
+                "unsupported by " + resolved.runtime.value,
+                resolved.name,
+            )
+        effective_guards = self._call_guards(
+            resolved, guards, stop_at_tokens, warn_at_tokens
+        )
+        # No failover on this door (see decide()). Stated on the guards the run
+        # carries, so the receipt and the ledger describe the run that happens.
+        effective_guards = replace(effective_guards, on_quota_exhausted=QuotaPolicy())
+        adapter = self.adapter_for(resolved.runtime)
+        launch = plan_launch(resolved, self.env)
+        launch.require_credential()
+        if model:
+            launch = replace(launch, model=model, model_source=_CALL_MODEL_SOURCE)
+        request = RunRequest(
+            connection=resolved,
+            messages=(),
+            plan=launch,
+            model=launch.model,
+            options=dict(options or {}),
+            decision=decision,
+        )
+        adapter.check_request(request)
+        return _CallPlan(
+            adapter=adapter,
+            request=request,
+            guards=effective_guards,
+            failover=None,
+            expect_auth_mode=expect_auth_mode,
+            timeout=self._call_timeout(resolved, timeout),
+            # Permanently on, as in ask(): one returned object cannot carry a
+            # half-finished run.
+            raise_on_stop=True,
         )
 
     # --- sessions (D14-D17) ----------------------------------------------------

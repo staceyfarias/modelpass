@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Stacey Farias" }]
-keywords = ["agent", "subscription", "api-key", "claude", "codex", "gemini", "llm", "model", "modelpass", "ollama"]
+keywords = ["agent", "subscription", "api-key", "claude", "codex", "decision-model", "gemini", "llm", "model", "modelpass", "ollama"]
 # There is deliberately no ``License ::`` classifier. ``license`` above is a
 # PEP 639 SPDX expression, and a classifier beside it is a second, weaker claim
 # about the same thing that the tooling now rejects outright. ``License-Expression``
@@ -137,7 +137,7 @@ pythonpath = ["src"]
 #   SUBPASS_LIVE_TESTS=1 pytest -m live
 addopts = "-q -m 'not live'"
 markers = [
-    "live: drives a real vendor runtime and spends subscription allowance or a metered key. Deselected by default; requires SUBPASS_LIVE_TESTS=1 and never runs in CI. The metered files need their own key variable as well -- tests/live/test_anthropic_api_live.py wants MODELPASS_LIVE_ANTHROPIC_API_KEY and tests/live/test_openai_api_live.py wants MODELPASS_LIVE_OPENAI_API_KEY and tests/live/test_google_api_live.py wants MODELPASS_LIVE_GOOGLE_API_KEY, so having a vendor key on the machine is never on its own enough to start spending. tests/live/test_openai_compatible_live.py spends nothing but needs a local model server, so it wants MODELPASS_LIVE_COMPATIBLE_BASE_URL and MODELPASS_LIVE_COMPATIBLE_MODEL: naming the endpoint is the consent there, because having Ollama installed must never be enough on its own for a test run to start talking to it.",
+    "live: drives a real vendor runtime and spends subscription allowance or a metered key. Deselected by default; requires SUBPASS_LIVE_TESTS=1 and never runs in CI. The metered files need their own key variable as well -- tests/live/test_anthropic_api_live.py wants MODELPASS_LIVE_ANTHROPIC_API_KEY and tests/live/test_openai_api_live.py wants MODELPASS_LIVE_OPENAI_API_KEY and tests/live/test_google_api_live.py wants MODELPASS_LIVE_GOOGLE_API_KEY, so having a vendor key on the machine is never on its own enough to start spending. tests/live/test_typesafe_api_live.py wants MODELPASS_LIVE_TYPESAFE_API_KEY, for the same reason. tests/live/test_openai_compatible_live.py spends nothing but needs a local model server, so it wants MODELPASS_LIVE_COMPATIBLE_BASE_URL and MODELPASS_LIVE_COMPATIBLE_MODEL: naming the endpoint is the consent there, because having Ollama installed must never be enough on its own for a test run to start talking to it.",
 ]
 
 [tool.ruff]

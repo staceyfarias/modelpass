@@ -19,6 +19,10 @@ a key — Anthropic's Messages API, OpenAI's Responses API, the Gemini API, and
 `openai-compatible` for anything that speaks the OpenAI shape, a local Ollama or LM
 Studio or a gateway included.
 
+A seventh runtime, `typesafe-api`, is a different kind of model: a *decision model*
+that answers typed questions with probabilities and generates no text. It has its own
+call, `bridge.decide(...)`, and cannot chat. See [Decisions](#decisions).
+
 Each of those is a **connection**: vendor, identity, runtime, billing mode and a
 *pointer* to a credential, in one file that every modelpass tool on the machine reads
 and that is safe to share, because no key is in it. Keys live in a second file that is
@@ -244,6 +248,7 @@ those come through the vendor's own distribution channel under the vendor's own 
 | `anthropic-api` | `pip install "modelpass[anthropic-api]"` | `anthropic>=0.40,<1` | `anthropic-api` (metered key) |
 | `openai-api` | `pip install "modelpass[openai-api]"` | `openai>=2,<3` | `openai-api` **and** `openai-compatible` |
 | `google-api` | `pip install "modelpass[google-api]"` | `google-genai>=1,<2` | `google-api` (metered key) |
+| *(none)* | `pip install modelpass` | nothing: one HTTP request with the standard library | `typesafe-api` (metered key, decisions only) |
 | `langchain` | `pip install "modelpass[langchain]"` | `langchain-core>=1,<2` | the `ChatSubpass` leaf |
 | `bench` | `pip install "modelpass[bench]"` | `flask>=3` | `modelpass bench` |
 
@@ -1270,7 +1275,7 @@ These runtimes are not interchangeable, and modelpass reports the differences ra
 flattening them. `unverified` means *nobody checked* — it is not a soft yes, and modelpass
 treats it as unusable.
 
-Eight runtime identities, because **capability identity is the runtime, not the vendor**
+Nine runtime identities, because **capability identity is the runtime, not the vendor**
 (D6):
 
 | Runtime | Family | State |
@@ -1281,6 +1286,7 @@ Eight runtime identities, because **capability identity is the runtime, not the 
 | `openai-api` | API key | adapter landed; `thinking` awaits a live drive |
 | `google-api` | API key | adapter landed; `thinking` awaits a live drive |
 | `openai-compatible` | API key, or none | adapter landed; **every cell is per install**, filled by `modelpass verify` |
+| `typesafe-api` | API key, decisions only | adapter landed on offline evidence; no live call made yet. `decisions` is `supported`, `chat` is not |
 | `google-cli` | agent | gated placeholder — see the Google note under [Install](#install) |
 | `google-sdk` | agent | gated placeholder — same reason |
 
@@ -1590,6 +1596,71 @@ modelpass hearing openai-sub --model gpt-6.3-astra
 ```
 
 or `modelpass.check_hearing(bridge, "openai-sub", model="gpt-6.3-astra")`.
+
+## Decisions
+
+A *decision model* answers typed questions about a piece of content and returns
+probabilities instead of prose. modelpass reaches one through its own call,
+`bridge.decide`, on a `typesafe-api` connection (TypeSafe's Jev):
+
+```
+$ modelpass connect typesafe --api-key-env TYPESAFE_API_KEY --model jev-latest
+```
+
+```python
+from modelpass import Bridge, Choice, Score, YesNo
+
+decision = Bridge().decide(
+    "typesafe-api",
+    ticket_text,                                   # a string, or a JSON object or array
+    {
+        "repeat": YesNo("Has the customer contacted us about this before?"),
+        "team": Choice("Which team should handle this?", {
+            "billing": "Payments, invoices and refunds",
+            "technical": "Problems using the product",
+        }),
+        "urgency": Score("How urgent is this?", ["Can wait", "This week", "Today"]),
+    },
+)
+
+decision["repeat"].probability      # 0.93 -- the probability of yes
+decision["team"].choice             # "billing"
+decision["team"].probabilities      # {"billing": 0.88, "technical": 0.12}
+decision["team"].confidence         # 0.81
+decision["urgency"].score           # 1.7 -- between "This week" and "Today"
+decision.usage.input_tokens         # what the vendor billed
+```
+
+* **Three question types.** `YesNo`, `Choice` (2 to 255 options, each with an
+  optional description) and `Score` (2 to 10 levels, lowest first). The answers
+  come back under the names you gave the questions, in your order.
+* **No threshold is applied.** A yes/no answer is a probability. Where "yes"
+  starts is yours to decide, and worth checking on your own data: confidence is
+  a number the model reports, not a guarantee.
+* **One runtime, and no emulation.** `decisions` is `supported` on
+  `typesafe-api` only. On every other runtime `decide` raises
+  `CapabilityNotSupported` before anything is sent. modelpass does not fake a
+  decision model with a chat model: a schema-bound chat answer has no
+  probabilities. A `typesafe-api` connection cannot chat either, so `ask`,
+  `chat` and sessions are refused on it.
+* **The same receipt, guards, timeout and ledger as `ask`.** A decision is one
+  run: it has a receipt, a stamped terminal event and a line in `runs.jsonl`.
+  An ending that is not `ok` raises (`GuardStop`, `QuotaExhausted`,
+  `VendorRunFailed`, `RunTimedOut`) and never returns a partial set of answers.
+  `adecide` is the same call awaited.
+* **A token guard reports after the fact here.** A decision is one request, and
+  its usage arrives with its answers, so `stop_at_tokens` cannot interrupt it.
+* **No failover.** A configured quota failover is not followed from a decision.
+* **No extra to install.** The request is one JSON POST made with Python's
+  standard library: one attempt, no redirect followed. Proxy environment
+  variables are not read on this runtime.
+* **Not sent:** TypeSafe's image inputs and its `box` question.
+  `options={"long_context": True}` sends the vendor's long-context header.
+
+**The `typesafe-api` runtime has not been run against the vendor yet.** Its
+request and response shapes were read from TypeSafe's published OpenAPI
+document on 2026-12-15 and are held by offline tests. The live test is
+`tests/live/test_typesafe_api_live.py`.
 
 ## Sampling controls
 
@@ -2358,7 +2429,7 @@ output names whichever of the two you actually typed.
 
 | Command | What it does |
 | --- | --- |
-| `modelpass connect <vendor>` | Run the preflight, print the receipt, and write a connection once confirmed. Vendors: `anthropic`, `openai`, `google`, `compatible`. `--name NAME` names it; `--nickname LABEL` adds the human name; `--model NAME` pins a model; `--description TEXT` leaves you a note; `--config-dir PATH` selects isolated vendor storage; `--runtime NAME` picks the vendor's runtime exactly; `--base-url URL` names the endpoint; `--api-key-env NAME` selects metered mode on a named variable; `--api-key-stdin` takes the key on a pipe and stores it in the secrets file; `--warn-at-tokens N` and `--stop-at-tokens N` set guards; `--allow-env NAME` lets one non-credential variable through the scrub; `--group NAME` puts it in a group (repeatable); `--force` overwrites an existing connection; `-y` writes without asking. |
+| `modelpass connect <vendor>` | Run the preflight, print the receipt, and write a connection once confirmed. Vendors: `anthropic`, `openai`, `google`, `compatible`, `typesafe`. `--name NAME` names it; `--nickname LABEL` adds the human name; `--model NAME` pins a model; `--description TEXT` leaves you a note; `--config-dir PATH` selects isolated vendor storage; `--runtime NAME` picks the vendor's runtime exactly; `--base-url URL` names the endpoint; `--api-key-env NAME` selects metered mode on a named variable; `--api-key-stdin` takes the key on a pipe and stores it in the secrets file; `--warn-at-tokens N` and `--stop-at-tokens N` set guards; `--allow-env NAME` lets one non-credential variable through the scrub; `--group NAME` puts it in a group (repeatable); `--force` overwrites an existing connection; `-y` writes without asking. |
 | `modelpass list` | One line per connection: runtime, auth mode, credential source, base URL, groups, guards, disabled state. `--group NAME` narrows it to one group. `-v` adds the timeout bound, the retry stance and the capability cells a drive recorded. |
 | `modelpass accounts` | The same connections read as account profiles — nickname, stable ID, guards, whether the identity is pinned, disabled state. `-v` adds the model, `allowEnv` and `configDir`. `list` is the alias-compatible legacy spelling of this view. |
 | `modelpass check [NAME]` | Re-run the preflight and print the receipt, for one connection or for all of them. Exits non-zero if a connection would not run. Reports the secrets file's permissions and any orphan entries, and on an `openai-compatible` connection what a drive found — or that nothing has driven it yet. |

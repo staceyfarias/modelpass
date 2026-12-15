@@ -75,6 +75,7 @@ RUNTIME_ALIASES: dict[str, Runtime] = {
     "openai": Runtime.OPENAI_SDK,
     "google": Runtime.GOOGLE_API,
     "compatible": Runtime.OPENAI_COMPATIBLE,
+    "typesafe": Runtime.TYPESAFE_API,
 }
 
 #: The metered, in-process runtime each vendor alias means when a key is handed
@@ -87,6 +88,7 @@ API_RUNTIME_ALIASES: dict[str, Runtime] = {
     "openai": Runtime.OPENAI_API,
     "google": Runtime.GOOGLE_API,
     "compatible": Runtime.OPENAI_COMPATIBLE,
+    "typesafe": Runtime.TYPESAFE_API,
 }
 
 #: Default connection names, so the common case is one word of typing. Every
@@ -100,6 +102,7 @@ DEFAULT_NAMES: dict[Runtime, str] = {
     Runtime.OPENAI_API: "openai-api",
     Runtime.GOOGLE_API: "gemini-api",
     Runtime.OPENAI_COMPATIBLE: "compatible-api",
+    Runtime.TYPESAFE_API: "typesafe-api",
 }
 
 EXIT_OK = 0

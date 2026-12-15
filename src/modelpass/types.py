@@ -47,6 +47,7 @@ __all__ = [
     "AuthMode",
     "CacheControl",
     "ContentBlock",
+    "DecisionEvent",
     "DocumentBlock",
     "FailoverEvent",
     "GuardStopEvent",
@@ -1851,6 +1852,28 @@ class WebEvidenceEvent(_Event):
     presentation: Mapping[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class DecisionEvent(_Event):
+    """The typed answers of one ``decide()`` call (2026-12-15).
+
+    Emitted **once per run, immediately before the terminal event**, and only by
+    a run :meth:`Bridge.decide <modelpass.bridge.Bridge.decide>` started.
+    ``answers`` maps each question's name, as the caller gave it, to a
+    :class:`~modelpass.decisions.YesNoAnswer`,
+    :class:`~modelpass.decisions.ChoiceAnswer` or
+    :class:`~modelpass.decisions.ScoreAnswer`, in the order the questions were
+    asked. ``model`` is the id the vendor says answered, where it says.
+
+    A run that could not produce every answer emits none of them: it ends on a
+    terminal with ``status="error"`` and this event does not appear. A partial
+    set of answers is never handed over as though it were the whole.
+    """
+
+    type: ClassVar[str] = "decision"
+    answers: Mapping[str, Any] = field(default_factory=dict)
+    model: str | None = None
+
+
 AgentEvent = (
     ReceiptEvent
     | TextDeltaEvent
@@ -1866,6 +1889,7 @@ AgentEvent = (
     | VendorEvent
     | WebActivityEvent
     | WebEvidenceEvent
+    | DecisionEvent
 )
 
 #: Every event class, keyed by wire discriminator.
@@ -1886,5 +1910,6 @@ EVENT_TYPES: dict[str, type] = {
         VendorEvent,
         WebActivityEvent,
         WebEvidenceEvent,
+        DecisionEvent,
     )
 }

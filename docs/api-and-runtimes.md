@@ -693,6 +693,93 @@ wrapping a loop-native call.
 
 ---
 
+### 1.5d `decide()` and `adecide()` -- the decision door (2026-12-15)
+
+```python
+def decide(connection, state, questions, *, model=None, expect_auth_mode=None,
+           guards=None, stop_at_tokens=None, warn_at_tokens=None, options=None,
+           timeout=None) -> Decision
+```
+
+A *decision model* takes a block of state and named, typed questions and returns
+one typed answer per question with probabilities. It generates no text. That is
+not a chat call, so it is not an argument to `chat()`: it has its own door, its
+own capability cell (`decisions`) and its own result type.
+
+```python
+decision = bridge.decide(
+    "typesafe-api",
+    ticket_text,
+    {
+        "repeat": YesNo("Has the customer contacted us about this before?"),
+        "team": Choice("Which team should handle this?", ["billing", "technical"]),
+        "urgency": Score("How urgent is this?", ["Can wait", "This week", "Today"]),
+    },
+)
+```
+
+**The vocabulary** (`modelpass.decisions`), three question types that every
+vendor read on 2026-12-15 has under some name:
+
+| Question | Takes | Answer |
+| --- | --- | --- |
+| `YesNo(instructions, yes=None, no=None)` | optional descriptions of what counts as each | `YesNoAnswer.probability`: the probability of yes |
+| `Choice(instructions, options)` | 2 to 255 options: a mapping of name to description (or `None`), or a sequence of names | `ChoiceAnswer.choice`, `.confidence`, `.probabilities` (per option, in the question's order) |
+| `Score(instructions, levels)` | 2 to 10 level descriptions, lowest first; position is the score, from 0 | `ScoreAnswer.score` (the probability-weighted average, so it may be fractional), `.confidence`, `.probabilities` (a tuple, by level) |
+
+`questions` maps names you choose to questions, or to plain mappings with a
+`type` of `yes_no`, `choice` or `score`. `state` is a non-empty string, or a
+JSON object or array with finite numbers; it is sent as written.
+
+`Decision` is frozen: `answers` (under your names, in your order;
+`decision["name"]` reads one), `model` (the id the vendor says answered),
+`usage`, `receipt`, `status`, `reason`, `connection` and `events`.
+
+**What it shares with `ask()`.** A decision is one run through the same
+pipeline, so it gets exactly one receipt first and one stamped terminal last
+(section 1.1), the token guards, `timeout=` and the connection's
+`timeoutSeconds`, the retry verdict on the terminal and on the error raised in
+its place, and one line in `runs.jsonl`. A terminal that is not `ok` raises:
+`GuardStop`, `QuotaExhausted`, `VendorRunFailed`, `RunTimedOut`. The stream
+carries `receipt`, `usage`, one `decision` event (`DecisionEvent`: `answers`,
+`model`) and `terminal`.
+
+**What it refuses**, before the preflight:
+
+* A disabled connection: `ConnectionDisabled`.
+* A runtime whose `decisions` cell is not `supported`:
+  `CapabilityNotSupported`, carrying the cell's note. That is every runtime but
+  `typesafe-api` today.
+* A malformed question or state: `ValueError`.
+* `expect_auth_mode` not matching: `AuthModeMismatch`.
+
+**Five decisions worth knowing:**
+
+* **No threshold.** A `YesNoAnswer` has no boolean. modelpass returns the
+  probability and the caller decides where yes starts, as it decides whether to
+  retry.
+* **No emulation.** Nothing runs a chat model with a schema and calls the
+  result a decision. A schema-bound answer carries no distribution, and a
+  confidence a model is asked to state is not one it computed.
+* **All or nothing.** If any answer is missing or is not an answer to its
+  question (the wrong type, a choice the question never offered, probabilities
+  that are not the question's options or levels), the run ends `error` and no
+  `decision` event is emitted. The usage is still reported: the call was billed.
+* **No failover.** A configured `onQuotaExhausted.failover` is not followed.
+  The target would have to be a decision runtime asked the same questions, and
+  nothing has established that two decision models are interchangeable.
+* **A guard reports, it does not interrupt.** One request, and its usage arrives
+  with its answers. `interim_usage` is `unsupported` on `typesafe-api`.
+
+There is no `tools=`, `schema=`, `sampling=`, `system_prompt=`, `history=` or
+`web=`: a decision endpoint has none of them. There is no `raise_on_stop=`, for
+the reason `ask()` has none.
+
+`adecide()` takes the same arguments. The caller's mistakes are raised before
+the first `await`; the request runs on a worker thread.
+
+---
+
 ### 1.6 The entry points that spend nothing
 
 | Method | What it answers |
@@ -1027,7 +1114,7 @@ lifetime the connection puts on a breakpoint.
 
 ## 2. The three vendors, and the matrix
 
-`Runtime` has eight identities, because **capability identity is the runtime, not
+`Runtime` has nine identities, because **capability identity is the runtime, not
 the vendor** (D6):
 
 | Runtime | Family | Adapter | Cells still awaiting the owner's live drive |
@@ -1038,11 +1125,12 @@ the vendor** (D6):
 | `openai-api` | API key | landed (§2.0b) | `thinking` |
 | `google-api` | API key | landed (§2.0d) | `thinking` |
 | `openai-compatible` | API key, or none | landed (§2.0c) | **every cell, per install** — filled on the connection by `modelpass verify`, never in `STATIC_TABLE` |
+| `typesafe-api` | API key, decisions only | landed on offline evidence (§2.0e) | none open but `cache_automatic`; the three `supported` cells have no live drive yet |
 | `google-cli` | agent | none — gated placeholder (§2.1) | the whole row |
 | `google-sdk` | agent | none — gated placeholder (§2.1) | the whole row |
 
-**The four live test files, in one place.** Each drives a real endpoint, each is
-marked `live`, and all four are deselected by default. Running any of them needs
+**The five API live test files, in one place.** Each drives a real endpoint, each is
+marked `live`, and all five are deselected by default. Running any of them needs
 `SUBPASS_LIVE_TESTS=1` **and** that file's own variable, so having a vendor key on the
 machine is never on its own enough to start a spend:
 
@@ -1052,8 +1140,9 @@ machine is never on its own enough to start a spend:
 | `tests/live/test_openai_api_live.py` | `MODELPASS_LIVE_OPENAI_API_KEY` | one chat, one tool round trip, one structured output against a non-strict schema, one reasoning-effort call | `thinking` on `openai-api` |
 | `tests/live/test_google_api_live.py` | `MODELPASS_LIVE_GOOGLE_API_KEY` — deliberately neither `GEMINI_API_KEY` nor `GOOGLE_API_KEY`, the two names `genai.Client()` discovers by itself | the same four calls, with one thinking call | `thinking` on `google-api` |
 | `tests/live/test_openai_compatible_live.py` | `MODELPASS_LIVE_COMPATIBLE_BASE_URL` (naming the endpoint is the consent) and `MODELPASS_LIVE_COMPATIBLE_MODEL` | one chat, one tool round trip, one structured-output call against your own endpoint | **nothing in this table**, by design — that runtime's cells are per connection |
+| `tests/live/test_typesafe_api_live.py` | `MODELPASS_LIVE_TYPESAFE_API_KEY` | one yes/no question, one call with all three question types, one model listing | no cell: it is what lets the `typesafe-api` notes stop saying "no live call has been made" |
 
-Only the first three spend money; the fourth spends electricity.
+The first three and the fifth spend money; the fourth spends electricity.
 
 
 ### 2.0 The four API-key runtimes (2026-09-13)
@@ -1570,6 +1659,91 @@ the two names the SDK would find by itself). It drives four calls: one short cha
 one tool round trip, one structured output against a schema that is not strict,
 and one thinking call that asks for thoughts.
 
+### 2.0e `typesafe-api` -- a decision endpoint, not a chat one (2026-12-15)
+
+Status: **adapter landed on offline evidence; no live call has been made.**
+Nothing to install: there is no extra.
+
+```bash
+modelpass connect typesafe --api-key-env TYPESAFE_API_KEY --model jev-latest
+```
+
+```python
+bridge.decide("typesafe-api", state, {"spam": YesNo("Is this spam?")})
+```
+
+TypeSafe's Jev is a decision model. Its API, read from the vendor's OpenAPI
+document (https://api.typesafe.ai/openapi.json, version 0.2.0, on 2026-12-15),
+has two operations: `GET /v1/models` and `POST /v1/systemone`. The second takes
+`model`, `state` and `questions` and returns `model`, `answers` and `usage`.
+
+**This row is the inverse of the other API rows.** Three cells are `supported`
+(`decisions`, `usage_tokens`, `api_key_auth`), `cache_automatic` is
+`unverified`, and every other cell is a checked `unsupported`, `chat` included:
+the endpoint generates no text, so there is no conversation, stream, tool,
+schema, sampling field or file channel. `chat()`, `ask()` and the session
+constructors are refused on a `typesafe-api` connection, and the refusal names
+`bridge.decide()`. Sentences elsewhere in this document about "the four API
+runtimes" (the in-adapter tool loop, the vendor's async client, `max_retries=0`
+on an SDK client) describe the four chat API runtimes and not this one.
+
+**What modelpass sends.**
+
+| modelpass | `POST /v1/systemone` |
+| --- | --- |
+| `YesNo(instructions, yes, no)` | `{"type": "noul", "instructions", "criteria": {"true", "false"}}`; `criteria` only where one was given |
+| `Choice(instructions, options)` | `{"type": "choice", "instructions", "criteria": {<option>: <description or null>}}` |
+| `Score(instructions, levels)` | `{"type": "score", "instructions", "criteria": [<level>, ...]}` |
+| the connection's credential | `Authorization: Bearer <key>` |
+| `options={"long_context": True}` | `TypeSafe-Danger-Zone-Long-Context: true` |
+
+**What modelpass reads back.** `noul` (a probability) for a `YesNo`; `choice`,
+`confidence` and `probabilities` for a `Choice`; `score`, `confidence` and
+`probabilities` for a `Score`, whose keys are the level indices as strings. The
+score answer's `legend` is not carried: it repeats the question. `usage` is
+`input_tokens`, which the vendor bills, and `output_tokens`, which it describes
+as free of charge. `model` is the id that answered, which may be a versioned id
+where an alias was sent.
+
+**What is not sent.** `box` questions and `assets` (images), which have no place
+in modelpass's vocabulary until a second vendor has them, and so never the
+`TypeSafe-Danger-Zone-Images` header.
+
+**No vendor package, on purpose.** TypeSafe ships `typesafe-sdk`, and its
+documentation says that client retries 429 and 529 by default. modelpass never
+retries and lets nothing under it retry (section 1.5b), and the whole surface is
+one JSON POST, so the adapter makes it with `http.client`: one attempt, no
+redirect followed (so the bearer token goes to the named host and nowhere else),
+nothing read from the environment. `TYPESAFE_API_KEY` and `TYPESAFE_API_BASE`
+are ignored unless a connection names the first as its credential.
+
+Three consequences, stated:
+
+* **Proxy environment variables are not read** on this runtime. `http.client`
+  connects to the host in the URL.
+* **A model is required.** The request has no default model. A connection with
+  none can be written and checked; a call against it must pass `model=`, or it
+  is refused before anything is sent.
+* **A cancel or a timeout closes the connection** of a request that is not
+  answering. The request runs on its own thread, so the bound holds on any
+  transport.
+
+**Failures.** A non-200 is a terminal typed off the status code: 429 is
+`quota_exhausted` (with the `retry-after` seconds where the header names a
+number), anything else is `error` with `HTTP <status>` and the vendor's own
+`detail`, shortened. A 200 whose body is not JSON, or whose answers cannot all
+be read, is `error`.
+
+**The evidence, and what it does not cover.** `tests/test_decisions.py` drives a
+fake transport for the mapping and the pipeline, and a loopback server for the
+default transport. The live file is `tests/live/test_typesafe_api_live.py`:
+marker `live`, deselected by default, gated on `SUBPASS_LIVE_TESTS=1` **and** on
+`MODELPASS_LIVE_TYPESAFE_API_KEY`. It drives three calls: one yes/no question,
+one call with all three question types, and one model listing. None of this says
+whether a decision model's answers are right for a given workload. The
+independent evaluations read on 2026-12-15 were mixed by task, and a threshold
+chosen on one sample missed its target on fresh data about half the time.
+
 ### 2.1 Google is excluded as a *subscription* runtime
 
 **`google-api` is not.** The asymmetry is deliberate and is the D5 amendment of
@@ -1681,6 +1855,7 @@ any cell is `bridge.registry.note(runtime, capability)`.
 | `max_output_tokens` | **unsupported** | **unsupported** |
 | `document_input` | **unsupported** | **unsupported** |
 | `audio_input` | **unsupported** | **supported** (app-server; exec opt-out narrows it) |
+| `decisions` | **unsupported** | **unsupported** |
 
 **The four API runtimes are not reproduced here**, because one of the four rows
 is `unverified` by construction and a table of `unverified` would read as a
@@ -1775,6 +1950,18 @@ It is a command of its own rather than part of `modelpass verify`, because the
 only capability record `verify` writes (`verifiedCapabilities`) is read for
 `openai-compatible` alone.
 
+`decisions` is the 2026-12-15 cell: can this runtime answer typed questions with
+probabilities and no prose, which is what `Bridge.decide` asks (§1.5d). It is
+`supported` on `typesafe-api` only (§2.0e), on offline evidence, and a checked
+`unsupported` on every other row in the sense `document_input` uses: modelpass's
+own adapters send no decision request there, and `decide` is refused before
+anything is sent. It is not a claim about the vendors. OpenAI documents a
+Decisions API (`POST /v1/decisions`) that modelpass has not built against, and
+the `openai-api` note says so. Neither Codex build on the development machine
+(`codex-cli` 0.151.0 and 0.177.3, `app-server generate-json-schema`, with and
+without `--experimental`, read 2026-12-15) has a method that takes typed
+questions, so there is no subscription route to one.
+
 `sampling_controls` and `max_output_tokens` are the R5 cells, added 2026-09-13
 and filled by ticket 1.7 — see §2.3. `cache_automatic` is the 2026-09-21 cell —
 see §1.9 for what it means and §2.4 for what moved it.
@@ -1863,6 +2050,7 @@ travels with the install.
 | 2026-11-04 | `document_input` | `openai` 2.32.0 (`ResponseInputFileParam`) and `google-genai` 1.73.1 (`Part`, `Blob`) typed surfaces, installed; `tests/test_document_blocks_api.py`, with no client involved | `supported` on `openai-api` and `google-api`, offline evidence only. No live test exists for either yet |
 | 2026-11-04 | `input_support` | `anthropic` 0.97.0 (`ModelInfo.capabilities`, `ModelCapabilities`); `openai-codex` 0.154.0 generated `Model.input_modalities`; `model/list` driven live on codex 0.154.0, token-free, every listed model answering `['text', 'image']`; `openai` 2.32.0 and `google-genai` 1.73.1 `Model`, which have no such field; `tests/test_document_blocks_api.py` | Query on two rows, send-time refusal on the other two. No file has been sent to any vendor yet |
 | 2026-12-14 | `audio_input` | `codex app-server generate-json-schema` from `codex-cli` 0.177.3 (the Codex desktop app's program, OpenAI.Codex 26.1209.4107.0): `UserInput` in `v2/TurnStartParams.json` has `audio` (`url` or `fileId`) and `localAudio` (`path`), without `--experimental` (excerpt: `tests/fixtures/appserver/user-input-schema-0.177.3-2026-12-14.json`). Driven live the same day on that build, connection `openai-sub`, model `gpt-6.3-astra`, through a monkeypatched turn input: a non-speech test sound, music passages, two to five clips in one turn and a whole 3:51 song were described correctly; 24-bit/48 kHz stereo and 16-bit mono WAV both worked; `outputSchema` worked beside audio; about 500-800 input tokens for 8-27 s, about 5,000 for 3:51; a 59,289,682-character data URL was refused against a 52,428,800 maximum. `tests/test_audio_blocks.py` holds the shipped code against the schema excerpt and a scripted app-server | `supported` on `openai-sdk` (app-server), on a surface the vendor ships but does not document; a checked `unsupported` on the other seven rows. The shipped code has not been driven live yet: `tests/live/test_hearing_live.py`, owner-run |
+| 2026-12-15 | `decisions` and the `typesafe-api` row | TypeSafe's OpenAPI document, https://api.typesafe.ai/openapi.json, version 0.2.0 (`SystemOneRequest`, `NoulQuestion`, `ChoiceQuestion`, `ScoreQuestion`, their answers, `Usage`, the HTTP bearer scheme); `tests/test_decisions.py` against a fake transport and a loopback server. For the other rows: `codex app-server generate-json-schema` from `codex-cli` 0.151.0 and 0.177.3, with and without `--experimental`, which list no method taking typed questions | `decisions`, `usage_tokens` and `api_key_auth` `supported` on `typesafe-api`, offline evidence only; `cache_automatic` `unverified` there and every other cell a checked `unsupported`; `decisions` a checked `unsupported` on the other eight rows. Whether `openai` 2.32.0 carries `client.decisions` was not read. Live half: `tests/live/test_typesafe_api_live.py`, owner-run |
 | 2026-11-04 | `document_input` on `openai-sdk` | `UserInput` and `ContentItem` in `codex-rs/protocol` on `openai/codex` main (latest release `rust-v0.166.0`); the `codex` 0.154.0 binary, which contains no `input_file` string; a third-party report on `openai/codex#1797` that `thread/inject_items` rejects `input_file` locally | Stays a checked `unsupported`. The route is closed in the Codex client. Revisit when `#1797` lands |
 
 A code review on 2026-11-13 changed behaviour on every runtime and moved no cell.

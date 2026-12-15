@@ -215,6 +215,14 @@ class Capability(StrEnum):
     #: before the call, never a drop. It says whether *modelpass* puts the file
     #: on this runtime's wire, not whether a model can make sense of it.
     AUDIO_INPUT = "audio_input"
+    #: Can this runtime answer typed questions -- yes/no, one of N, a level on a
+    #: rubric -- with probabilities and no prose (2026-12-15)? The cell behind
+    #: :meth:`Bridge.decide <modelpass.bridge.Bridge.decide>`, and a different
+    #: question from :attr:`STRUCTURED_OUTPUT`: a schema-bound chat answer is
+    #: text a model generated and carries no distribution, so it does not make
+    #: this cell ``supported`` and nothing in modelpass emulates one with the
+    #: other. ``unsupported`` is a refusal before the call.
+    DECISIONS = "decisions"
 
 
 class Support(StrEnum):
@@ -728,6 +736,129 @@ for _runtime in STATIC_TABLE:
 #: offline tests. The exec transport narrows it back (OpenAIAdapter._EXEC_SUPPORT).
 STATIC_TABLE[Runtime.OPENAI_SDK][Capability.AUDIO_INPUT] = Support.SUPPORTED
 
+#: Decisions (2026-12-15). One ``supported`` cell, ``typesafe-api``, and every
+#: other one a checked ``unsupported`` in the sense ``document_input`` and
+#: ``audio_input`` already use: what was read is modelpass's own adapter, which
+#: on those rows sends no decision request, so ``Bridge.decide`` refuses before
+#: anything is sent. It is not a claim that the vendor has no decision endpoint
+#: -- OpenAI ships one, and the ``openai-api`` note says so.
+for _runtime in STATIC_TABLE:
+    STATIC_TABLE[_runtime][Capability.DECISIONS] = Support.UNSUPPORTED
+
+#: The ``typesafe-api`` row (2026-12-15), written whole because it is the
+#: inverse of every other API row: three cells are ``supported`` and nearly
+#: everything else is a checked absence, for one reason. TypeSafe's published
+#: OpenAPI document (https://api.typesafe.ai/openapi.json, version 0.2.0, read
+#: 2026-12-15) has two operations, ``GET /v1/models`` and ``POST
+#: /v1/systemone``, and the second returns typed answers and usage and no text.
+#: There is no message array, no stream, no tool, no schema and no sampling
+#: field to send, so those cells are not open questions.
+#:
+#: ``cache_automatic`` stays ``unverified``: whether the vendor caches a
+#: repeated ``state`` is behaviour nobody here has observed, and the absence of
+#: a request field is not evidence about it.
+_TYPESAFE_SUPPORTED: frozenset[Capability] = frozenset(
+    {Capability.API_KEY_AUTH, Capability.USAGE_TOKENS, Capability.DECISIONS}
+)
+for _capability in Capability:
+    STATIC_TABLE[Runtime.TYPESAFE_API][_capability] = (
+        Support.SUPPORTED if _capability in _TYPESAFE_SUPPORTED else Support.UNSUPPORTED
+    )
+STATIC_TABLE[Runtime.TYPESAFE_API][Capability.CACHE_AUTOMATIC] = Support.UNVERIFIED
+
+#: Where the ``typesafe-api`` evidence was read, said once.
+_TYPESAFE_READ = (
+    "TypeSafe's OpenAPI document (https://api.typesafe.ai/openapi.json, version "
+    "0.2.0, read 2026-12-15)"
+)
+
+#: Every checked absence on the ``typesafe-api`` row.
+_TYPESAFE_ABSENT_NOTE = (
+    f"unsupported (2026-12-15), a checked absence: {_TYPESAFE_READ} has two "
+    "operations, GET /v1/models and POST /v1/systemone, and the second takes "
+    "state and typed questions and returns typed answers and usage. It generates "
+    "no text, so there is no conversation, stream, tool, schema, sampling field "
+    "or file channel on this runtime. Use bridge.decide() here, and a chat "
+    "runtime for anything that needs prose"
+)
+
+#: The cell the row exists for.
+_TYPESAFE_DECISIONS_NOTE = (
+    "**supported (2026-12-15), on offline evidence; no live call has been made.** "
+    "What modelpass does: bridge.decide() sends one POST /v1/systemone carrying "
+    "model, state and the questions -- YesNo as 'noul' with optional true/false "
+    "criteria, Choice as 'choice' with criteria keyed by option name, Score as "
+    "'score' with criteria as the ordered level list -- with the connection's key "
+    "as a bearer token, and reads each answer back by the caller's own question "
+    "name (tests/test_decisions.py::test_typesafe_sends_each_question_in_the_"
+    "vendors_shape and test_typesafe_answers_come_back_under_the_callers_names, "
+    f"against a fake transport). What the vendor takes: {_TYPESAFE_READ} types "
+    "SystemOneRequest as {model, state, questions, assets?} and NoulAnswer, "
+    "ChoiceAnswer and ScoreAnswer as modelpass reads them. The 'box' question and "
+    "image assets are not sent. The request is made with the standard library, "
+    "once, with no retry and no redirect followed. The live half is "
+    "tests/live/test_typesafe_api_live.py (marker `live`, owner-run)"
+)
+
+_TYPESAFE_NOTES: dict[Capability, str] = {
+    Capability.DECISIONS: _TYPESAFE_DECISIONS_NOTE,
+    # The two file cells keep the date of the cell's own contract beside this
+    # row's, because every runtime's note for them is read against that date.
+    Capability.DOCUMENT_INPUT: (
+        "unsupported: document_input (2026-11-03) is a block in a chat message, "
+        f"and this runtime has no chat. {_TYPESAFE_ABSENT_NOTE}"
+    ),
+    Capability.AUDIO_INPUT: (
+        "unsupported: audio_input (2026-12-14) is a block in a chat message, and "
+        f"this runtime has no chat. {_TYPESAFE_ABSENT_NOTE}"
+    ),
+    Capability.USAGE_TOKENS: (
+        f"**supported (2026-12-15), offline evidence only.** {_TYPESAFE_READ} makes "
+        "usage a required field of SystemOneResponse with input_tokens (billable) "
+        "and output_tokens (described as free of charge); the adapter maps them to "
+        "TokenUsage.input_tokens and .output_tokens and reports nothing it was not "
+        "given (tests/test_decisions.py::test_typesafe_usage_is_the_vendors_two_"
+        "counts). One report per call, after the answers: there is nothing to "
+        "interrupt, so interim_usage is unsupported and a token guard here reports "
+        "on the call that just happened"
+    ),
+    Capability.API_KEY_AUTH: (
+        f"**supported (2026-12-15).** {_TYPESAFE_READ} declares one security scheme, "
+        "HTTP bearer. The adapter resolves the connection's own credential and "
+        "sends it as 'Authorization: Bearer', reading nothing from the process "
+        "environment the connection did not name "
+        "(tests/test_decisions.py::test_typesafe_sends_the_connections_key_and_"
+        "nothing_ambient)"
+    ),
+    Capability.CACHE_AUTOMATIC: (
+        "unverified (2026-12-15): whether TypeSafe caches a repeated state is "
+        "vendor behaviour nobody here has observed. The request has no caching "
+        "field and the response's usage has no cache count, which says what "
+        "modelpass can send and read, not what the vendor does"
+    ),
+}
+
+#: What every other runtime says about ``decisions``.
+_DECISIONS_UNSUPPORTED_NOTE = (
+    "unsupported (2026-12-15), a checked absence in modelpass rather than a claim "
+    "about the vendor: this runtime's adapter sends no decision request, so "
+    "bridge.decide() is refused before anything is sent "
+    "(tests/test_decisions.py::test_decide_is_refused_on_every_runtime_without_"
+    "the_cell). modelpass does not emulate a decision model with a chat model: "
+    "a schema-bound chat answer carries no probabilities. Use a typesafe-api "
+    "connection"
+)
+
+#: ``openai-api`` has a vendor endpoint modelpass has not built against.
+_OPENAI_DECISIONS_NOTE = (
+    f"{_DECISIONS_UNSUPPORTED_NOTE}. The vendor does ship one: OpenAI's Decisions "
+    "guide (developers.openai.com/api/docs/guides/decisions, read 2026-12-15) "
+    "describes POST /v1/decisions on gpt-6-luna with predicate, choice and score "
+    "questions, reached as client.decisions.create. Whether openai 2.32.0, the "
+    "version this adapter is pinned to, carries that method has not been read. "
+    "The cell moves with an adapter path, a test and that read"
+)
+
 #: The note every runtime without an audio channel carries for ``audio_input``.
 _AUDIO_UNSUPPORTED_NOTE = (
     "unsupported (2026-12-14), a checked absence in modelpass rather than a claim "
@@ -794,6 +925,15 @@ _CODEX_DOCUMENT_NOTE = (
 
 #: Why a given cell says what it says, where the reason is not obvious.
 NOTES: dict[tuple[Runtime, Capability], str] = {
+    **{
+        (_runtime, Capability.DECISIONS): _DECISIONS_UNSUPPORTED_NOTE
+        for _runtime in (
+            Runtime.ANTHROPIC_SDK,
+            Runtime.OPENAI_SDK,
+            Runtime.GOOGLE_CLI,
+            Runtime.GOOGLE_SDK,
+        )
+    },
     (Runtime.OPENAI_SDK, Capability.AUDIO_INPUT): _CODEX_AUDIO_NOTE,
     **{
         (_runtime, Capability.AUDIO_INPUT): _AUDIO_UNSUPPORTED_NOTE
@@ -1490,6 +1630,15 @@ _API_RUNTIME_NOTES: dict[tuple[Runtime, Capability], str] = {
     ),
     (Runtime.OPENAI_COMPATIBLE, Capability.DOCUMENT_INPUT): _DOCUMENT_UNSUPPORTED_NOTE,
     **{(_r, Capability.AUDIO_INPUT): _AUDIO_UNSUPPORTED_NOTE for _r in API_RUNTIMES},
+    **{
+        (_r, Capability.DECISIONS): _DECISIONS_UNSUPPORTED_NOTE
+        for _r in (Runtime.ANTHROPIC_API, Runtime.GOOGLE_API, Runtime.OPENAI_COMPATIBLE)
+    },
+    (Runtime.OPENAI_API, Capability.DECISIONS): _OPENAI_DECISIONS_NOTE,
+    **{
+        (Runtime.TYPESAFE_API, _c): _TYPESAFE_NOTES.get(_c, _TYPESAFE_ABSENT_NOTE)
+        for _c in Capability
+    },
     (Runtime.ANTHROPIC_API, Capability.CACHE_AUTOMATIC): (
         "**unverified, and never consulted, 2026-09-21.** CACHE_BREAKPOINTS is "
         "'supported' on this row -- ticket 1.6 moved it on 2026-09-13 with the "
@@ -2430,6 +2579,7 @@ _WEB_ROWS = {
     Runtime.OPENAI_API: (_S, _N, _S, _S, _S, _U),
     Runtime.GOOGLE_API: (_S, _S, _S, _N, _N, _U),
     Runtime.OPENAI_COMPATIBLE: (_N, _N, _N, _N, _N, _N),
+    Runtime.TYPESAFE_API: (_N, _N, _N, _N, _N, _N),
     Runtime.GOOGLE_CLI: (_N, _N, _N, _N, _N, _N),
     Runtime.GOOGLE_SDK: (_N, _N, _N, _N, _N, _N),
 }

@@ -43,6 +43,12 @@ class Runtime(StrEnum):
     OPENAI_API = "openai-api"
     GOOGLE_API = "google-api"
     OPENAI_COMPATIBLE = "openai-compatible"
+    # A decision-model endpoint (2026-12-15): TypeSafe's ``/v1/systemone``, which
+    # answers typed questions and generates no text. An API runtime in every
+    # sense this file means -- an HTTP request this process makes with an
+    # explicit key -- and the one runtime whose ``chat`` cell is a checked
+    # ``unsupported``: what it does is :meth:`Bridge.decide`.
+    TYPESAFE_API = "typesafe-api"
 
 
 #: The vendor behind each runtime, and the **single source** of that answer.
@@ -66,6 +72,7 @@ VENDOR_OF: dict[Runtime, str] = {
     Runtime.OPENAI_API: "openai",
     Runtime.GOOGLE_API: "google",
     Runtime.OPENAI_COMPATIBLE: "compatible",
+    Runtime.TYPESAFE_API: "typesafe",
 }
 
 #: Runtimes driven as an in-process HTTP client against a vendor API, paid for
@@ -76,6 +83,7 @@ API_RUNTIMES: frozenset[Runtime] = frozenset(
         Runtime.OPENAI_API,
         Runtime.GOOGLE_API,
         Runtime.OPENAI_COMPATIBLE,
+        Runtime.TYPESAFE_API,
     }
 )
 

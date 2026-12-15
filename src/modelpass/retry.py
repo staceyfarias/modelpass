@@ -99,6 +99,7 @@ _FAMILY: dict[Runtime, str] = {
     Runtime.OPENAI_API: API,
     Runtime.GOOGLE_API: API,
     Runtime.OPENAI_COMPATIBLE: API,
+    Runtime.TYPESAFE_API: API,
     # Gated runtimes with no adapter (D5). Listed so the map is the whole enum
     # and a member added later is the only thing that falls to the default.
     Runtime.GOOGLE_CLI: AGENT,
