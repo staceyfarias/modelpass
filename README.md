@@ -1477,7 +1477,9 @@ anywhere reporting it.
 ## Documents and other files
 
 On `anthropic-api`, `openai-api` and `google-api`, a user message can carry a
-whole PDF as a `DocumentBlock`. On `anthropic-api`, put the document first, mark
+whole PDF as a `DocumentBlock`. On `anthropic-sdk` (the Claude subscription) it can
+carry a picture (`image/*`) in the current message, and nothing else: a PDF there,
+or an image in `history`, is refused before anything is sent. On `anthropic-api`, put the document first, mark
 it with a `cache_control` breakpoint, and ask your questions after it. The second
 question then reads the document from the prompt cache instead of paying for it
 again:

@@ -722,6 +722,11 @@ STATIC_TABLE[Runtime.ANTHROPIC_API][Capability.DOCUMENT_INPUT] = Support.SUPPORT
 #: read and offline test.
 STATIC_TABLE[Runtime.OPENAI_API][Capability.DOCUMENT_INPUT] = Support.SUPPORTED
 STATIC_TABLE[Runtime.GOOGLE_API][Capability.DOCUMENT_INPUT] = Support.SUPPORTED
+#: ``anthropic-sdk`` (2026-12-20): images only, in the current user message.
+#: The cell is ``supported`` because a picture now has a channel; the adapter's
+#: ``check_documents`` narrows it, refusing every other type before preflight.
+#: Its note names the SDK read, the offline test and the live drive.
+STATIC_TABLE[Runtime.ANTHROPIC_SDK][Capability.DOCUMENT_INPUT] = Support.SUPPORTED
 
 #: Audio input (2026-12-14). One ``supported`` cell, ``openai-sdk``, and every
 #: other one a checked ``unsupported`` in the same sense as ``document_input``:
@@ -951,6 +956,31 @@ _DOCUMENT_UNSUPPORTED_NOTE = (
     "connection for documents"
 )
 
+#: ``anthropic-sdk`` carries images and nothing else (2026-12-20).
+_SDK_IMAGE_NOTE = (
+    "**supported for image/* only** (2026-12-20; document_input's contract is "
+    "2026-11-03); every other type, application/pdf "
+    "and text/plain included, stays refused before anything is sent, because it was "
+    "not checked on this runtime. What modelpass does: a DocumentBlock of image/* in "
+    "the current user message goes out as {'type': 'image', 'source': {'type': "
+    "'base64', 'media_type': ..., 'data': ...}} (no title, no cache_control) in one "
+    "streaming-input user message, its text blocks beside it in the caller's order, "
+    "connected with no string prompt and sent with ClaudeSDKClient.query -- "
+    "tests/test_sdk_images.py::test_an_image_goes_out_as_one_streaming_user_message_"
+    "with_its_text_in_order, against a stand-in client. Earlier turns travel as one "
+    "text block before it; an image in history is refused with its own message, and "
+    "a non-image type on document_input "
+    "(tests/test_sdk_images.py::test_a_non_image_document_is_refused_before_anything_"
+    "is_sent). What the vendor takes: claude_agent_sdk 0.2.180 (installed, read "
+    "2026-12-20) writes each dict of an AsyncIterable prompt to the CLI's stdin as "
+    "one stream-json line; driven the same day on Claude Code CLI 2.1.353 under a "
+    "claude.ai login, where an image block answered about the picture, plain and "
+    "with output_format. The live half is tests/live/test_sdk_images_live.py "
+    "(marker `live`, owner-run), not yet driven through modelpass. Sessions (send) "
+    "still take text only"
+)
+
+
 #: ``openai-sdk`` has a second reason, and it is the vendor's client, not this
 #: library: adding a channel here has nothing to send through.
 _CODEX_DOCUMENT_NOTE = (
@@ -978,7 +1008,7 @@ NOTES: dict[tuple[Runtime, Capability], str] = {
         (_runtime, Capability.AUDIO_INPUT): _AUDIO_UNSUPPORTED_NOTE
         for _runtime in (Runtime.ANTHROPIC_SDK, Runtime.GOOGLE_CLI, Runtime.GOOGLE_SDK)
     },
-    (Runtime.ANTHROPIC_SDK, Capability.DOCUMENT_INPUT): _DOCUMENT_UNSUPPORTED_NOTE,
+    (Runtime.ANTHROPIC_SDK, Capability.DOCUMENT_INPUT): _SDK_IMAGE_NOTE,
     (Runtime.OPENAI_SDK, Capability.DOCUMENT_INPUT): _CODEX_DOCUMENT_NOTE,
     (Runtime.GOOGLE_CLI, Capability.DOCUMENT_INPUT): _DOCUMENT_UNSUPPORTED_NOTE,
     (Runtime.GOOGLE_SDK, Capability.DOCUMENT_INPUT): _DOCUMENT_UNSUPPORTED_NOTE,

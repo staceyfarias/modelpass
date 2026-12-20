@@ -129,6 +129,7 @@ from pathlib import Path
 from typing import Any
 
 from .._background import process_options, runtime_loop
+from ..capabilities import Capability
 from ..connections import CredentialKind
 from ..errors import (
     AuthModeMismatch,
@@ -162,6 +163,7 @@ from ..types import (
     CALLER_TOOL_SERVER,
     AgentEvent,
     AuthMode,
+    DocumentBlock,
     Message,
     Role,
     SessionInfo,
@@ -697,6 +699,118 @@ def split_messages(messages: Sequence[Any]) -> tuple[str | None, str]:
         lines.append(f"{label}: {message.flat_text}")
     lines.append("Assistant:")
     return system_prompt, "\n\n".join(lines)
+
+
+#: What this runtime's document channel carries, stated where it is enforced.
+_IMAGE_CHANNEL = (
+    "this runtime carries a DocumentBlock only as an image (image/*) in the "
+    "current user message, sent as an image content block in a streaming-input "
+    "user message (2026-12-20)"
+)
+
+
+def refuse_unsendable_documents(messages: Sequence[Message]) -> None:
+    """Refuse what the image channel cannot carry, before anything is sent.
+
+    Two refusals, each with its own message, and neither drops anything:
+
+    * a document whose ``media_type`` is not ``image/*``. PDFs and plain text
+      were not checked on this runtime, so they stay refused rather than be
+      sent as an image block the vendor would misread;
+    * an image anywhere but the last message, which must be a user turn. The
+      history before it is serialized into text (:func:`split_messages`), and
+      an image there would have nowhere to go.
+    """
+    last = len(messages) - 1
+    for index, message in enumerate(messages):
+        for document in message.documents:
+            if not document.media_type.startswith("image/"):
+                raise CapabilityNotSupported(
+                    Runtime.ANTHROPIC_SDK.value,
+                    Capability.DOCUMENT_INPUT.value,
+                    "unsupported",
+                    f"a {document.media_type} document is not carried here: "
+                    f"{_IMAGE_CHANNEL}. Other types are unverified on this runtime "
+                    "and refused before anything is sent -- never flattened, never "
+                    "dropped. Use an anthropic-api connection for that file",
+                )
+            if index != last or message.role is not Role.USER:
+                raise CapabilityNotSupported(
+                    Runtime.ANTHROPIC_SDK.value,
+                    Capability.DOCUMENT_INPUT.value,
+                    "unsupported",
+                    "an image in history is not carried here: "
+                    f"{_IMAGE_CHANNEL}, and history is sent as text. Describe the "
+                    "earlier picture in text, or send it again in the current "
+                    "message -- it was refused rather than dropped",
+                )
+
+
+def image_block_param(block: Any) -> dict[str, Any]:
+    """One block of the image-carrying user message, in the Messages API shape.
+
+    The same rendering :mod:`modelpass.adapters.anthropic_api` uses for an image
+    (``{"type": "image", "source": {"type": "base64", ...}}``), minus the two
+    things this channel has no place for: an image block has no ``title``, and
+    ``cache_control`` is not carried on this runtime, as for text.
+    """
+    if isinstance(block, DocumentBlock):
+        wire = block.to_dict()
+        wire["type"] = "image"
+        wire.pop("title", None)
+        wire.pop("cache_control", None)
+        return wire
+    return {"type": "text", "text": getattr(block, "text", "")}
+
+
+def split_prompt(
+    messages: Sequence[Message],
+) -> tuple[str | None, str | list[dict[str, Any]]]:
+    """``(system_prompt, prompt)``, where ``prompt`` is content blocks if it must be.
+
+    Text-only messages take :func:`split_messages` unchanged: the string goes
+    out as it always has. A current user message carrying an image becomes a
+    list of content blocks -- its own text and images in the caller's order,
+    nothing flattened -- after one text block holding the serialized history,
+    when there is any. :func:`refuse_unsendable_documents` runs first.
+    """
+    if not any(m.documents for m in messages):
+        return split_messages(messages)
+    refuse_unsendable_documents(messages)
+    refuse_audio(Runtime.ANTHROPIC_SDK, messages)
+    current = messages[-1]
+    system_parts = [m.flat_text for m in messages if m.role is Role.SYSTEM]
+    system_prompt = "\n\n".join(p for p in system_parts if p) or None
+    blocks: list[dict[str, Any]] = []
+    earlier = [m for m in messages[:-1] if m.role is not Role.SYSTEM]
+    if earlier:
+        # The transcript split_messages writes, without its closing
+        # "Assistant:" cue: the current turn follows it as blocks.
+        lines = [
+            f"{'Human' if m.role is Role.USER else 'Assistant'}: {m.flat_text}"
+            for m in earlier
+        ]
+        blocks.append({"type": "text", "text": "\n\n".join(lines)})
+    blocks.extend(
+        image_block_param(block)
+        for block in current.blocks
+        if isinstance(block, DocumentBlock) or getattr(block, "text", "")
+    )
+    return system_prompt, blocks
+
+
+async def _one_user_message(content: list[dict[str, Any]]) -> Any:
+    """The streaming-input stream of one user message with these content blocks.
+
+    The shape the vendor takes (claude_agent_sdk 0.2.180, read and driven
+    2026-12-20): ``ClaudeSDKClient.query`` writes each dict as one line of
+    stream-json on the CLI's stdin, stamping ``session_id``.
+    """
+    yield {
+        "type": "user",
+        "parent_tool_use_id": None,
+        "message": {"role": "user", "content": content},
+    }
 
 
 # --- event mapping -------------------------------------------------------------
@@ -2774,7 +2888,7 @@ class AnthropicAdapter(Adapter):
         check_launch_args(self.runtime, _contributed_args(request))
 
         partial_text = bool(request.options.get("include_partial_messages", True))
-        system_prompt, prompt = split_messages(request.messages)
+        system_prompt, prompt = split_prompt(request.messages)
 
         additions = _explicit_env_additions(plan)
         additions[_SKIP_HISTORY_ENV] = "1"
@@ -2899,7 +3013,7 @@ class AnthropicAdapter(Adapter):
         sdk: Any,
         request: RunRequest,
         options_kwargs: dict[str, Any],
-        prompt: str,
+        prompt: str | list[dict[str, Any]],
         partial_text: bool,
         *,
         prompt_dir: str | None = None,
@@ -2932,7 +3046,14 @@ class AnthropicAdapter(Adapter):
             try:
                 # The scrub is only needed while the child is being spawned: the
                 # transport snapshots os.environ inside connect().
-                await _connect_planned(client, spawn_scrubbed, request.plan, prompt)
+                if isinstance(prompt, str):
+                    await _connect_planned(client, spawn_scrubbed, request.plan, prompt)
+                else:
+                    # Content blocks (an image in the current message,
+                    # 2026-12-20): connected with no prompt, as a session is,
+                    # then one streaming-input user message carries them.
+                    await _connect_planned(client, spawn_scrubbed, request.plan, None)
+                    await client.query(_one_user_message(prompt))
                 async for message in client.receive_response():
                     assert_expected_auth_mode(message, request.connection.auth_mode)
                     for event in map_message(
@@ -3005,6 +3126,10 @@ class AnthropicAdapter(Adapter):
         return RunStream(generate(), run.cancel)
 
     # --- sessions (D14-D17) ----------------------------------------------------
+
+    def check_documents(self, messages: Sequence[Message]) -> None:
+        """Images in the current user message only; everything else refused."""
+        refuse_unsendable_documents(messages)
 
     def open_session(self, request: SessionRequest) -> SessionHandle:
         """Build the local half of a session. No subprocess, no request, no spend.

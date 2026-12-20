@@ -89,7 +89,7 @@ import socket
 import threading
 import time
 import weakref
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
@@ -797,6 +797,18 @@ class Adapter(abc.ABC):
         """
         del request
         return None
+
+    def check_documents(self, messages: Sequence[Message]) -> None:
+        """Refuse a document this adapter's channel cannot carry (2026-12-20).
+
+        Asked by the bridge after the ``document_input`` cell passed and before
+        preflight, so a narrower channel than "any file" refuses before anything
+        is spent or sent. The default carries whatever the cell admits; an
+        adapter whose channel is narrower (``anthropic-sdk`` carries images in
+        the current user message only) overrides this and raises
+        :class:`~modelpass.errors.CapabilityNotSupported`.
+        """
+        del messages
 
     def input_modalities(self, request: RunRequest) -> tuple[str, ...] | None:
         """What the vendor's model metadata says this model takes (2026-11-04).

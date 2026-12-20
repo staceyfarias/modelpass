@@ -1936,7 +1936,7 @@ any cell is `bridge.registry.note(runtime, capability)`.
 | `api_key_auth` | supported | supported |
 | `sampling_controls` | **unsupported** | **unsupported** |
 | `max_output_tokens` | **unsupported** | **unsupported** |
-| `document_input` | **unsupported** | **unsupported** |
+| `document_input` | **supported** (`image/*` only, current message) | **unsupported** |
 | `audio_input` | **unsupported** | **supported** (app-server; exec opt-out narrows it) |
 | `decisions` | **unsupported** | **unsupported** |
 
@@ -1953,11 +1953,22 @@ capability)` — rather than this page.
 
 `document_input` is the 2026-11-03 cell: can a call carry a whole document (a
 PDF `DocumentBlock`) to the model. It is `supported` on `anthropic-api` (§2.0a),
-`openai-api` (§2.0b) and `google-api` (§2.0d), and a **checked** `unsupported`
-on every other row, `openai-compatible` included. What was checked is
+`openai-api` (§2.0b) and `google-api` (§2.0d), **`supported` for images only on
+`anthropic-sdk`** (2026-12-20, below), and a **checked** `unsupported` on every
+other row, `openai-compatible` included. What was checked is
 modelpass's own adapters, which render content as text on those rows, so the
 cell describes this library and not the vendor. A call that carries a document
 to such a runtime is refused before preflight.
+
+**On `anthropic-sdk` the channel is narrower than the cell** (2026-12-20). A
+`DocumentBlock` of `image/*` in the *current* user message goes out as an `image`
+content block (`{"type": "image", "source": {"type": "base64", ...}}`, no `title`,
+no `cache_control`) in one streaming-input user message, its text blocks beside it
+in the caller's order; earlier turns travel as one text block before it. Every other
+type (`application/pdf`, `text/plain`, ...) and an image in `history` are refused on
+`document_input` before preflight, each with its own message, by the adapter's
+`check_documents`, which the bridge asks after the cell (and again on a failover
+gate). `schema=` still goes out as `output_format`. Sessions (`send`) take text only.
 
 **`document_input` says whether a runtime can carry a file, never which types.**
 Which types a model reads is the vendor's to say, and modelpass keeps no list of
@@ -2134,6 +2145,7 @@ travels with the install.
 | 2026-12-14 | `audio_input` | `codex app-server generate-json-schema` from `codex-cli` 0.177.3 (the Codex desktop app's program, OpenAI.Codex 26.1209.4107.0): `UserInput` in `v2/TurnStartParams.json` has `audio` (`url` or `fileId`) and `localAudio` (`path`), without `--experimental` (excerpt: `tests/fixtures/appserver/user-input-schema-0.177.3-2026-12-14.json`). Driven live the same day on that build, connection `openai-sub`, model `gpt-6.3-astra`, through a monkeypatched turn input: a non-speech test sound, music passages, two to five clips in one turn and a whole 3:51 song were described correctly; 24-bit/48 kHz stereo and 16-bit mono WAV both worked; `outputSchema` worked beside audio; about 500-800 input tokens for 8-27 s, about 5,000 for 3:51; a 59,289,682-character data URL was refused against a 52,428,800 maximum. `tests/test_audio_blocks.py` holds the shipped code against the schema excerpt and a scripted app-server | `supported` on `openai-sdk` (app-server), on a surface the vendor ships but does not document; a checked `unsupported` on the other seven rows. The shipped code has not been driven live yet: `tests/live/test_hearing_live.py`, owner-run |
 | 2026-12-15 | `decisions` and the `typesafe-api` row | TypeSafe's OpenAPI document, https://api.typesafe.ai/openapi.json, version 0.2.0 (`SystemOneRequest`, `NoulQuestion`, `ChoiceQuestion`, `ScoreQuestion`, their answers, `Usage`, the HTTP bearer scheme); `tests/test_decisions.py` against a fake transport and a loopback server. For the other rows: `codex app-server generate-json-schema` from `codex-cli` 0.151.0 and 0.177.3, with and without `--experimental`, which list no method taking typed questions | `decisions`, `usage_tokens` and `api_key_auth` `supported` on `typesafe-api`, and live-verified the same day by `tests/live/test_typesafe_api_live.py` (three tests green, answered by `jev-1.14.0`, 419 input tokens for a three-question call); `cache_automatic` `unverified` there and every other cell a checked `unsupported` |
 | 2026-12-15 | `decisions` on `openai-api` | OpenAI's "Create a decision" reference (developers.openai.com/api/reference/resources/decisions/methods/create) and Decisions guide; `openai` 2.32.0, installed, which has no `client.decisions` and does have a generic `post`; `tests/test_decisions_openai.py` against a fake client and against the real client over an `httpx.MockTransport` | `supported` on `openai-api`, sent through `client.post("/decisions")`, and live-verified the same day by `tests/live/test_openai_decisions_live.py` (both tests green, `gpt-6-luna`, 456 input tokens for a three-question call over an `input_json` state); a checked `unsupported` on the other seven rows. That `input_tokens` includes the cached and cache-write counts is read from the field names, and no cached call has been observed |
+| 2026-12-20 | `document_input` on `anthropic-sdk` | `claude_agent_sdk` 0.2.180, installed (`ClaudeSDKClient.query` writes each dict of an `AsyncIterable` prompt to the CLI's stdin as one stream-json line); driven with the SDK directly on Claude Code CLI 2.1.353 under a claude.ai login (an `image` block answered about the picture, a second turn kept it, `output_format` worked beside two screenshots); `tests/test_sdk_images.py` against a stand-in client | `supported` for `image/*` in the current user message only; PDFs, other types and images in history refused before preflight. Live half: `tests/live/test_sdk_images_live.py`, owner-run, not yet driven through modelpass. Sessions unchanged |
 | 2026-11-04 | `document_input` on `openai-sdk` | `UserInput` and `ContentItem` in `codex-rs/protocol` on `openai/codex` main (latest release `rust-v0.166.0`); the `codex` 0.154.0 binary, which contains no `input_file` string; a third-party report on `openai/codex#1797` that `thread/inject_items` rejects `input_file` locally | Stays a checked `unsupported`. The route is closed in the Codex client. Revisit when `#1797` lands |
 
 A code review on 2026-11-13 changed behaviour on every runtime and moved no cell.

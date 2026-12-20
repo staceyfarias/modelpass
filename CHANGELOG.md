@@ -29,6 +29,14 @@ work landed.
 
 ### Added
 
+- **Pictures on the subscription: `document_input` on `anthropic-sdk` is `supported`
+  for `image/*`** (2026-12-20). `Bridge.chat` / `Bridge.ask` send a `DocumentBlock`
+  of `image/*` in the current user message as an `image` content block in one
+  streaming-input user message, its text beside it in order; `schema=` still works.
+  Other types and images in `history` stay refused before preflight (new adapter
+  hook `Adapter.check_documents`). Sessions still take text. Asked for by King's
+  Unit's newcomer tester. Live half: `tests/live/test_sdk_images_live.py`.
+
 - **`Bridge.decide` and the `typesafe-api` runtime** (2026-12-15). A decision
   model answers typed questions about a block of state with probabilities and
   generates no text, so it has its own door: `bridge.decide(connection, state,

@@ -3803,6 +3803,9 @@ class Bridge:
             self._require_for_request(
                 adapter, resolved.runtime, Capability.DOCUMENT_INPUT, call_options, registry
             )
+            # A channel narrower than the cell (anthropic-sdk: images in the
+            # current message only, 2026-12-20) refuses here, before preflight.
+            adapter.check_documents(normalized)
         if any(m.audio for m in normalized):
             # Audio is refused the way a document is: never flattened, never
             # dropped (2026-12-14).
@@ -4377,6 +4380,7 @@ class Bridge:
                     primary.options,
                     target_registry,
                 )
+                adapter.check_documents(primary.messages)
             if primary.audio:
                 # The same for audio (2026-12-14).
                 self._require_for_request(
