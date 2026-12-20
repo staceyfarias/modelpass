@@ -35,7 +35,8 @@ work landed.
   streaming-input user message, its text beside it in order; `schema=` still works.
   Other types and images in `history` stay refused before preflight (new adapter
   hook `Adapter.check_documents`). Sessions still take text. Asked for by King's
-  Unit's newcomer tester. Live half: `tests/live/test_sdk_images_live.py`.
+  Unit's newcomer tester; live-verified the same day on `haiku`
+  (`tests/live/test_sdk_images_live.py`).
 
 - **`Bridge.decide` and the `typesafe-api` runtime** (2026-12-15). A decision
   model answers typed questions about a block of state with probabilities and

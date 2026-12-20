@@ -975,11 +975,14 @@ _SDK_IMAGE_NOTE = (
     "2026-12-20) writes each dict of an AsyncIterable prompt to the CLI's stdin as "
     "one stream-json line; driven the same day on Claude Code CLI 2.1.353 under a "
     "claude.ai login, where an image block answered about the picture, plain and "
-    "with output_format. The live half is tests/live/test_sdk_images_live.py "
-    "(marker `live`, owner-run), not yet driven through modelpass. Sessions (send) "
-    "still take text only"
+    'with output_format; then driven live through modelpass 2026-12-20 by '
+    'tests/live/test_sdk_images_live.py (both tests green): a 64 by 64 red PNG to a '
+    "claude-sub connection on haiku under a claude.ai login answered 'Red', and with "
+    "a schema {'colour': 'Red'}, each run in the run log as auth_mode subscription, "
+    'status ok. '
+    "Not driven: an image the vendor refuses (too large, an unread type), which "
+    "maps to an error terminal offline only. Sessions (send) still take text only"
 )
-
 
 #: ``openai-sdk`` has a second reason, and it is the vendor's client, not this
 #: library: adding a channel here has nothing to send through.
