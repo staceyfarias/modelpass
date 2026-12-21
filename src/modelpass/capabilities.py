@@ -722,8 +722,8 @@ STATIC_TABLE[Runtime.ANTHROPIC_API][Capability.DOCUMENT_INPUT] = Support.SUPPORT
 #: read and offline test.
 STATIC_TABLE[Runtime.OPENAI_API][Capability.DOCUMENT_INPUT] = Support.SUPPORTED
 STATIC_TABLE[Runtime.GOOGLE_API][Capability.DOCUMENT_INPUT] = Support.SUPPORTED
-#: ``anthropic-sdk`` (2026-12-20): images only, in the current user message.
-#: The cell is ``supported`` because a picture now has a channel; the adapter's
+#: ``anthropic-sdk``: images (2026-12-20), PDFs and plain text (2026-12-21), in the
+#: current user message only. The cell is ``supported`` and the adapter's
 #: ``check_documents`` narrows it, refusing every other type before preflight.
 #: Its note names the SDK read, the offline test and the live drive.
 STATIC_TABLE[Runtime.ANTHROPIC_SDK][Capability.DOCUMENT_INPUT] = Support.SUPPORTED
@@ -960,32 +960,36 @@ _DOCUMENT_UNSUPPORTED_NOTE = (
     "connection for documents"
 )
 
-#: ``anthropic-sdk`` carries images and nothing else (2026-12-20).
-_SDK_IMAGE_NOTE = (
-    "**supported for image/* only** (2026-12-20; document_input's contract is "
-    "2026-11-03); every other type, application/pdf "
-    "and text/plain included, stays refused before anything is sent, because it was "
-    "not checked on this runtime. What modelpass does: a DocumentBlock of image/* in "
-    "the current user message goes out as {'type': 'image', 'source': {'type': "
-    "'base64', 'media_type': ..., 'data': ...}} (no title, no cache_control) in one "
-    "streaming-input user message, its text blocks beside it in the caller's order, "
-    "connected with no string prompt and sent with ClaudeSDKClient.query -- "
+#: ``anthropic-sdk`` carries images (2026-12-20), PDFs and plain text (2026-12-21).
+_SDK_DOCUMENT_NOTE = (
+    "**supported for image/*, application/pdf and text/plain** (images 2026-12-20, "
+    "the other two 2026-12-21; document_input's contract is 2026-11-03), in the "
+    "current user message only. What modelpass does: the blocks anthropic-api sends "
+    "(block_param) go out in one streaming-input user message, text and files in the "
+    "caller's order, connected with no string prompt and sent with "
+    "ClaudeSDKClient.query. An image is an 'image' block with a base64 source and no "
+    "title; a PDF is a 'document' block with a base64 source; text/plain is a "
+    "'document' block with a {'type': 'text'} source and must be UTF-8. A document's "
+    "title travels and cache_control does not -- "
     "tests/test_sdk_images.py::test_an_image_goes_out_as_one_streaming_user_message_"
-    "with_its_text_in_order, against a stand-in client. Earlier turns travel as one "
-    "text block before it; an image in history is refused with its own message, and "
-    "a non-image type on document_input "
-    "(tests/test_sdk_images.py::test_a_non_image_document_is_refused_before_anything_"
-    "is_sent). What the vendor takes: claude_agent_sdk 0.2.180 (installed, read "
-    "2026-12-20) writes each dict of an AsyncIterable prompt to the CLI's stdin as "
-    "one stream-json line; driven the same day on Claude Code CLI 2.1.353 under a "
-    "claude.ai login, where an image block answered about the picture, plain and "
-    'with output_format; then driven live through modelpass 2026-12-20 by '
-    'tests/live/test_sdk_images_live.py (both tests green): a 64 by 64 red PNG to a '
-    "claude-sub connection on haiku under a claude.ai login answered 'Red', and with "
-    "a schema {'colour': 'Red'}, each run in the run log as auth_mode subscription, "
-    'status ok. '
-    "Not driven: an image the vendor refuses (too large, an unread type), which "
-    "maps to an error terminal offline only. Sessions (send) still take text only"
+    "with_its_text_in_order and ::test_pdfs_and_text_go_out_as_document_blocks_beside_"
+    "images_and_text_in_order, against a stand-in client. Earlier turns travel as one "
+    "text block before it. Every other type (not checked on this runtime), text that is "
+    "not UTF-8, and any file in history are refused before preflight -- never "
+    "flattened, never dropped (::test_a_type_not_carried_is_refused_before_anything_is_"
+    "sent). What the vendor takes: claude_agent_sdk 0.2.180 (installed, read "
+    "2026-12-20) writes each dict of an AsyncIterable prompt to the CLI's stdin as one "
+    "stream-json line; driven with the SDK directly on Claude Code CLI 2.1.353 under a "
+    "claude.ai login, an image block (2026-12-20) and a one-page PDF and a text "
+    "document (2026-12-21) were each answered from. Driven live through modelpass by "
+    "tests/live/test_sdk_images_live.py, on a claude-sub connection and haiku, each run "
+    "in the run log as auth_mode subscription, status ok: images 2026-12-20, a red "
+    "square answered 'Red' and, with a schema, {'colour': 'Red'}; documents "
+    "2026-12-21, a one-page PDF read plain and with a schema, a text document read, a "
+    "PDF's title given back though the page does not show it, and a PDF, a text "
+    "document and an image answered from in one message. Not driven: a long or scanned "
+    "PDF, a title on a text document, and a file the vendor refuses, which maps to an "
+    "error terminal offline only. Sessions (send) still take text only"
 )
 
 #: ``openai-sdk`` carries images and nothing else (2026-12-21), and the "nothing
@@ -1045,7 +1049,7 @@ NOTES: dict[tuple[Runtime, Capability], str] = {
         (_runtime, Capability.AUDIO_INPUT): _AUDIO_UNSUPPORTED_NOTE
         for _runtime in (Runtime.ANTHROPIC_SDK, Runtime.GOOGLE_CLI, Runtime.GOOGLE_SDK)
     },
-    (Runtime.ANTHROPIC_SDK, Capability.DOCUMENT_INPUT): _SDK_IMAGE_NOTE,
+    (Runtime.ANTHROPIC_SDK, Capability.DOCUMENT_INPUT): _SDK_DOCUMENT_NOTE,
     (Runtime.OPENAI_SDK, Capability.DOCUMENT_INPUT): _CODEX_DOCUMENT_NOTE,
     (Runtime.GOOGLE_CLI, Capability.DOCUMENT_INPUT): _DOCUMENT_UNSUPPORTED_NOTE,
     (Runtime.GOOGLE_SDK, Capability.DOCUMENT_INPUT): _DOCUMENT_UNSUPPORTED_NOTE,

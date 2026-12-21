@@ -1,15 +1,24 @@
-"""Live drive of images on ``anthropic-sdk`` (2026-12-20). **Spends subscription allowance.**
+"""Live drive of files on ``anthropic-sdk``. **Spends subscription allowance.**
 
-Two calls, each a 64 by 64 red square to a subscription connection on ``haiku``:
+Images (2026-12-20), each a 64 by 64 red square to a subscription connection on
+``haiku``:
 
 1. plain -- the model really reads the picture and names its colour;
 2. with ``schema=`` -- the answer is constrained by ``output_format`` while the
    message carries the picture.
 
+PDFs and plain text (2026-12-21), each file holding a code word no other part of
+the call mentions:
+
+3. a one-page PDF, plain, and 4. the same with ``schema=``;
+5. a ``text/plain`` file;
+6. a titled PDF, asked for its title, which appears nowhere in the file;
+7. a PDF, a text file and a picture in one message, asked about all three.
+
 Each run must land in the run log stamped ``subscription``, with
 ``expect_auth_mode`` held to it. What a fake client cannot answer is whether the
-CLI accepts the streaming-input ``image`` block at all; ``tests/test_sdk_images.py``
-pins everything else.
+CLI accepts the streaming-input ``image`` and ``document`` blocks at all;
+``tests/test_sdk_images.py`` pins everything else.
 
 Quarantined like ``tests/test_live_anthropic.py``: marker ``live`` (deselected by
 default), ``SUBPASS_LIVE_TESTS=1``, never in CI, a temp connection store and run
@@ -151,3 +160,96 @@ def test_a_picture_with_a_schema_is_answered_on_the_subscription(live_bridge):
     row = _ledger_row(live_bridge)
     print("LEDGER:", {k: row.get(k) for k in ("connection", "auth_mode", "status", "model")})
     assert row["connection"] == "claude-sub" and row["auth_mode"] == "subscription"
+
+
+# --- PDFs and plain text (2026-12-21) -----------------------------------------------
+
+
+def pdf_saying(text: str) -> bytes:
+    """A one-page PDF showing ``text``, built with the standard library."""
+    stream = f"BT /F1 24 Tf 40 100 Td ({text}) Tj ET".encode("latin-1")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 200] /Contents 4 0 R "
+        b"/Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 6\n0000000000 65535 f \n"
+    out += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    out += b"trailer << /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF" % xref
+    return bytes(out)
+
+
+def _drive(bridge: Bridge, message: list, **kwargs) -> tuple[str, list]:
+    """One call: assert it ran on the subscription and is logged; give the answer."""
+    events = list(
+        bridge.chat(
+            connection="claude-sub",
+            model="haiku",
+            message=message,
+            expect_auth_mode=AuthMode.SUBSCRIPTION,
+            **kwargs,
+        )
+    )
+    text = "".join(e.text for e in events if isinstance(e, TextDeltaEvent))
+    structured = [e.data for e in events if isinstance(e, StructuredOutputEvent)]
+    (terminal,) = [e for e in events if isinstance(e, TerminalEvent)]
+    row = _ledger_row(bridge)
+    print("\nANSWER:", text, structured, "| usage:", terminal.usage)
+    print("LEDGER:", {k: row.get(k) for k in ("connection", "auth_mode", "status", "model")})
+    assert terminal.status is TerminalStatus.OK, terminal.reason
+    assert terminal.auth_mode is AuthMode.SUBSCRIPTION
+    assert row["connection"] == "claude-sub" and row["auth_mode"] == "subscription"
+    return text, structured
+
+
+_ASK_WORD = TextBlock("What is the code word in the document? One word.")
+
+
+def test_a_pdf_is_read_on_the_subscription(live_bridge):
+    pdf = DocumentBlock(data=pdf_saying("The code word is WALNUT"))
+    text, _ = _drive(live_bridge, [pdf, _ASK_WORD])
+    assert "walnut" in text.lower()
+
+
+def test_a_pdf_with_a_schema_is_read_on_the_subscription(live_bridge):
+    schema = {
+        "type": "object",
+        "properties": {"code_word": {"type": "string"}},
+        "required": ["code_word"],
+        "additionalProperties": False,
+    }
+    pdf = DocumentBlock(data=pdf_saying("The code word is WALNUT"))
+    _, structured = _drive(live_bridge, [pdf, _ASK_WORD], schema=schema)
+    assert structured and "walnut" in structured[-1]["code_word"].lower()
+
+
+def test_a_text_document_is_read_on_the_subscription(live_bridge):
+    notes = DocumentBlock(data=b"The code word is PELICAN.", media_type="text/plain")
+    text, _ = _drive(live_bridge, [notes, _ASK_WORD])
+    assert "pelican" in text.lower()
+
+
+def test_a_title_reaches_the_model(live_bridge):
+    pdf = DocumentBlock(data=pdf_saying("The code word is WALNUT"), title="Marigold Handbook")
+    text, _ = _drive(live_bridge, [pdf, TextBlock("What is this document's title?")])
+    assert "marigold" in text.lower()
+
+
+def test_two_documents_and_a_picture_in_one_message(live_bridge):
+    message = [
+        DocumentBlock(data=pdf_saying("The first code word is WALNUT")),
+        DocumentBlock(data=b"The second code word is PELICAN.", media_type="text/plain"),
+        DocumentBlock(data=red_square(), media_type="image/png"),
+        TextBlock("Give both code words and the colour of the picture. Three words only."),
+    ]
+    text, _ = _drive(live_bridge, message)
+    assert all(word in text.lower() for word in ("walnut", "pelican", "red"))

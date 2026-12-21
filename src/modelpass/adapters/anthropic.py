@@ -163,6 +163,7 @@ from ..types import (
     CALLER_TOOL_SERVER,
     AgentEvent,
     AuthMode,
+    ContentBlock,
     DocumentBlock,
     Message,
     Role,
@@ -180,6 +181,7 @@ from ..types import (
 )
 from ..web import sdk_web_permissions, sdk_web_tools
 from ._mcp_result import mcp_result_payload
+from .anthropic_api import block_param
 from .base import (
     Adapter,
     InFlight,
@@ -702,65 +704,81 @@ def split_messages(messages: Sequence[Any]) -> tuple[str | None, str]:
 
 
 #: What this runtime's document channel carries, stated where it is enforced.
-_IMAGE_CHANNEL = (
-    "this runtime carries a DocumentBlock only as an image (image/*) in the "
-    "current user message, sent as an image content block in a streaming-input "
-    "user message (2026-12-20)"
+_DOCUMENT_CHANNEL = (
+    "this runtime carries a DocumentBlock that is an image (image/*), a PDF "
+    "(application/pdf) or plain text (text/plain), in the current user message "
+    "only, sent as a content block in a streaming-input user message (2026-12-21)"
 )
+
+#: The non-image types carried, each driven on this runtime before it was listed.
+_DOCUMENT_TYPES = frozenset({"application/pdf", "text/plain"})
 
 
 def refuse_unsendable_documents(messages: Sequence[Message]) -> None:
-    """Refuse what the image channel cannot carry, before anything is sent.
+    """Refuse what the document channel cannot carry, before anything is sent.
 
-    Two refusals, each with its own message, and neither drops anything:
+    Three refusals, each with its own message, and none drops anything:
 
-    * a document whose ``media_type`` is not ``image/*``. PDFs and plain text
-      were not checked on this runtime, so they stay refused rather than be
-      sent as an image block the vendor would misread;
-    * an image anywhere but the last message, which must be a user turn. The
+    * a ``media_type`` that is not ``image/*``, ``application/pdf`` or
+      ``text/plain``. The rest were not checked on this runtime;
+    * a file anywhere but the last message, which must be a user turn. The
       history before it is serialized into text (:func:`split_messages`), and
-      an image there would have nowhere to go.
+      a file there would have nowhere to go;
+    * a ``text/plain`` file that is not UTF-8. It travels as a string, so there
+      is no way to send its bytes as they are.
     """
+
+    def refusal(detail: str) -> CapabilityNotSupported:
+        return CapabilityNotSupported(
+            Runtime.ANTHROPIC_SDK.value,
+            Capability.DOCUMENT_INPUT.value,
+            "unsupported",
+            detail,
+        )
+
     last = len(messages) - 1
     for index, message in enumerate(messages):
         for document in message.documents:
-            if not document.media_type.startswith("image/"):
-                raise CapabilityNotSupported(
-                    Runtime.ANTHROPIC_SDK.value,
-                    Capability.DOCUMENT_INPUT.value,
-                    "unsupported",
+            image = document.media_type.startswith("image/")
+            if not image and document.media_type not in _DOCUMENT_TYPES:
+                raise refusal(
                     f"a {document.media_type} document is not carried here: "
-                    f"{_IMAGE_CHANNEL}. Other types are unverified on this runtime "
+                    f"{_DOCUMENT_CHANNEL}. Other types are unverified on this runtime "
                     "and refused before anything is sent -- never flattened, never "
-                    "dropped. Use an anthropic-api connection for that file",
+                    "dropped. Use an anthropic-api connection for that file"
                 )
             if index != last or message.role is not Role.USER:
-                raise CapabilityNotSupported(
-                    Runtime.ANTHROPIC_SDK.value,
-                    Capability.DOCUMENT_INPUT.value,
-                    "unsupported",
-                    "an image in history is not carried here: "
-                    f"{_IMAGE_CHANNEL}, and history is sent as text. Describe the "
-                    "earlier picture in text, or send it again in the current "
-                    "message -- it was refused rather than dropped",
+                what = "an image" if image else f"a {document.media_type} document"
+                earlier = "picture" if image else "file"
+                raise refusal(
+                    f"{what} in history is not carried here: "
+                    f"{_DOCUMENT_CHANNEL}, and history is sent as text. Describe the "
+                    f"earlier {earlier} in text, or send it again in the current "
+                    "message -- it was refused rather than dropped"
                 )
+            if document.media_type == "text/plain":
+                try:
+                    document.data.decode("utf-8")
+                except UnicodeDecodeError:
+                    raise refusal(
+                        "a text/plain document must be UTF-8: it is sent as text, "
+                        "and these bytes do not decode. Refused before anything is "
+                        "sent"
+                    ) from None
 
 
-def image_block_param(block: Any) -> dict[str, Any]:
-    """One block of the image-carrying user message, in the Messages API shape.
+def content_block_param(block: ContentBlock) -> dict[str, Any]:
+    """One block of the file-carrying user message, in the Messages API shape.
 
-    The same rendering :mod:`modelpass.adapters.anthropic_api` uses for an image
-    (``{"type": "image", "source": {"type": "base64", ...}}``), minus the two
-    things this channel has no place for: an image block has no ``title``, and
-    ``cache_control`` is not carried on this runtime, as for text.
+    :func:`modelpass.adapters.anthropic_api.block_param` is the rendering, so the
+    two Anthropic runtimes cannot drift apart: an ``image`` block, a base64
+    ``document`` for a PDF, a ``PlainTextSourceParam`` document for text, each
+    document with its ``title``. ``cache_control`` is the one difference: it is
+    not carried on this runtime, on a file or on text.
     """
-    if isinstance(block, DocumentBlock):
-        wire = block.to_dict()
-        wire["type"] = "image"
-        wire.pop("title", None)
-        wire.pop("cache_control", None)
-        return wire
-    return {"type": "text", "text": getattr(block, "text", "")}
+    wire = block_param(block)
+    wire.pop("cache_control", None)
+    return wire
 
 
 def split_prompt(
@@ -769,8 +787,8 @@ def split_prompt(
     """``(system_prompt, prompt)``, where ``prompt`` is content blocks if it must be.
 
     Text-only messages take :func:`split_messages` unchanged: the string goes
-    out as it always has. A current user message carrying an image becomes a
-    list of content blocks -- its own text and images in the caller's order,
+    out as it always has. A current user message carrying a file becomes a
+    list of content blocks -- its own text and files in the caller's order,
     nothing flattened -- after one text block holding the serialized history,
     when there is any. :func:`refuse_unsendable_documents` runs first.
     """
@@ -792,7 +810,7 @@ def split_prompt(
         ]
         blocks.append({"type": "text", "text": "\n\n".join(lines)})
     blocks.extend(
-        image_block_param(block)
+        content_block_param(block)
         for block in current.blocks
         if isinstance(block, DocumentBlock) or getattr(block, "text", "")
     )
@@ -3049,7 +3067,7 @@ class AnthropicAdapter(Adapter):
                 if isinstance(prompt, str):
                     await _connect_planned(client, spawn_scrubbed, request.plan, prompt)
                 else:
-                    # Content blocks (an image in the current message,
+                    # Content blocks (a file in the current message,
                     # 2026-12-20): connected with no prompt, as a session is,
                     # then one streaming-input user message carries them.
                     await _connect_planned(client, spawn_scrubbed, request.plan, None)
@@ -3128,7 +3146,7 @@ class AnthropicAdapter(Adapter):
     # --- sessions (D14-D17) ----------------------------------------------------
 
     def check_documents(self, messages: Sequence[Message]) -> None:
-        """Images in the current user message only; everything else refused."""
+        """Images, PDFs and plain text in the current user message; the rest refused."""
         refuse_unsendable_documents(messages)
 
     def open_session(self, request: SessionRequest) -> SessionHandle:

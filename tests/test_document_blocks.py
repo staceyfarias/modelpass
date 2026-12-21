@@ -107,8 +107,9 @@ def tiny_pdf(text: str = MARKER) -> bytes:
 PDF = tiny_pdf()
 PDF_B64 = base64.b64encode(PDF).decode("ascii")
 EPHEMERAL = {"type": "ephemeral"}
-#: ``anthropic-sdk`` joined on 2026-12-20 for images only; its narrower channel
-#: (a PDF refused, an image in history refused) is held in test_sdk_images.py.
+#: ``anthropic-sdk`` joined on 2026-12-20 for images, and on 2026-12-21 for PDFs and
+#: plain text; its narrower channel (other types refused, history refused)
+#: is held in test_sdk_images.py.
 #: ``openai-sdk`` joined on 2026-12-21 on the same terms, in test_codex_images.py.
 DOCUMENT_RUNTIMES = (
     Runtime.ANTHROPIC_API,
