@@ -37,8 +37,8 @@ work landed.
   in `history`, an image that is not PNG, JPEG, GIF, WebP or BMP by its first bytes
   (Codex drops one it cannot decode and still reports success), and any document
   with `options={"transport": "exec"}`. `InputSupport.carries_files` is now `True`
-  on this runtime. Sessions still take text. Live half:
-  `tests/live/test_codex_images_live.py`.
+  on this runtime. Sessions still take text. Live-verified the same day on
+  `gpt-6.2-sol` (`tests/live/test_codex_images_live.py`).
 
 - **Pictures on the subscription: `document_input` on `anthropic-sdk` is `supported`
   for `image/*`** (2026-12-20). `Bridge.chat` / `Bridge.ask` send a `DocumentBlock`

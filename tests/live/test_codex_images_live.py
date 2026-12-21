@@ -32,6 +32,7 @@ import zlib
 
 import pytest
 
+from modelpass import programs
 from modelpass.bridge import Bridge
 from modelpass.connections import Connection, CredentialRef
 from modelpass.runtimes import Runtime
@@ -47,6 +48,12 @@ from modelpass.types import (
 )
 
 pytestmark = pytest.mark.live
+
+#: The real lookup of the Codex desktop app's program, taken before the suite's
+#: autouse fixture hides it (tests/conftest.py). Without it this drive falls back
+#: to whatever ``codex`` is on PATH, which is not the program a user's call runs:
+#: on 2026-12-21 that was an npm 0.151.0, refused the configured model.
+_REAL_REGISTRY_PACKAGES = programs._registry_packages
 
 _CI_MARKERS = ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TF_BUILD")
 
@@ -80,6 +87,7 @@ def live_bridge(tmp_path, monkeypatch):
     _gate()
     for name in ("OPENAI_API_KEY", "CODEX_API_KEY"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(programs, "_registry_packages", _REAL_REGISTRY_PACKAGES)
     store = ConnectionStore(tmp_path / "modelpass-home")
     store.add(
         Connection(
@@ -94,6 +102,7 @@ def live_bridge(tmp_path, monkeypatch):
     receipt = bridge.preflight("openai-sub")
     if not receipt.ok:
         pytest.skip(f"no usable ChatGPT login on this machine: {receipt.problem}")
+    print("\nPROGRAM:", receipt.binary, "| model:", receipt.model)
     return bridge
 
 
