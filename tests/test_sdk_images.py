@@ -2,9 +2,9 @@
 and plain text 2026-12-21.
 
 The consumer that asked sends screenshots, one call a step, and its test runs
-moved onto the claude.ai subscription. A picture to ``claude-sub`` was refused on the ``document_input`` cell, so it
-stepped around modelpass to the Agent SDK -- and lost the run log and the auth
-check with it.
+moved onto the claude.ai subscription. A picture to ``claude-sub`` was refused
+on the ``document_input`` cell, so it stepped around modelpass to the Agent SDK
+-- and lost the run log and the auth check with it.
 
 What is held here, offline, against the real adapter with the SDK stood in:
 

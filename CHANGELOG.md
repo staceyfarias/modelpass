@@ -3,7 +3,7 @@
 Notable changes to modelpass (called `subpass` through 0.1.1). Dates are the day the
 work landed.
 
-## Unreleased
+## 0.3.0 — 2026-12-21
 
 ### Changed
 

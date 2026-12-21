@@ -209,7 +209,7 @@ from .types import (
 )
 from .web import WebOptions
 
-__version__ = "0.2.2"
+__version__ = "0.3.0"
 
 __all__ = [
     "ALLOWED_ENV_PASSTHROUGH",
