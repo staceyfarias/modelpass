@@ -3,6 +3,22 @@
 Notable changes to modelpass (called `subpass` through 0.1.1). Dates are the day the
 work landed.
 
+## Unreleased
+
+### Added
+
+- **A cache check on every route** (2026-12-21; tests only). `tests/cache_reuse.py`
+  sends one long document with a different question each call and fails when a route
+  does not read it back; it runs as a command on your own subscriptions, or as
+  `tests/live/test_cache_reuse_live.py`. Against 0.3.0 it fails on the Claude
+  subscription, which is the fault 0.3.1 fixed. Results: `docs/cache-reuse.md`.
+
+### Changed
+
+- README and §3.6: on the ChatGPT subscription a shared document in **one-shot**
+  calls is read back only sometimes (measured 2026-12-21). A conversation reads it
+  on every turn.
+
 ## 0.3.1 — 2026-12-21
 
 ### Fixed

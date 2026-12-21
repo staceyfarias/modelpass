@@ -25,6 +25,7 @@ it governs. Work from the contract and the tests, and say what you assumed.
 - User-visible message wording, `event.type` strings, error class names, and `pip install` hints are consumer contract. Do not change them outside a ticket that says so.
 - Capability cells move only with recorded evidence: a test plus the SDK surface read, each with a dated note.
 - Never run a live call that spends allowance; live tests go under the `live` marker and the owner runs them.
+- Before a release the owner runs `python tests/cache_reuse.py --record`, which fails when a vendor stops reading a shared document from its cache.
 - Core keeps zero runtime dependencies; vendor SDKs are extras.
 - Run `python -m pytest -q` and `ruff check src tests` before every commit.
 

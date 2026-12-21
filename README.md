@@ -1521,11 +1521,13 @@ message. Sessions
 
 **On an OpenAI subscription (`openai-sdk`)** there is no breakpoint to place: OpenAI
 caches any exact prefix of 1,024 tokens or more. Put the shared document at the start
-of the message, after a byte-identical system prompt, and it should be read back. The
-one Codex measurement on record saw only the instructions and tools cached
-([§3.6](docs/api-and-runtimes.md#36-prompt-caching-per-vendor)), so check
-`cached_input_tokens` before you rely on it. modelpass does not move anything there
-yet.
+of the message, after a byte-identical system prompt. **One-shot calls are read back
+only sometimes**: on 2026-12-21, eight calls in a row read nothing, other runs hit on
+the third call or the sixth, and the place of the document made no difference. For
+many questions about one document use a conversation (`new_chat()`, the document in
+its `system_prompt=`), which read 99% or more on every later turn. To see what your
+own connections do, run `python tests/cache_reuse.py`; past results are in
+[docs/cache-reuse.md](docs/cache-reuse.md).
 
 **Where breakpoints are not honoured they are not silently dropped.** The content
 is flattened to text and the receipt that precedes the run carries the line

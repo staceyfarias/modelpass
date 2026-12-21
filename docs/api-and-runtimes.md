@@ -3113,6 +3113,14 @@ cached figure specifically has not been re-measured under the new launch, so the
 receipt reports the floor as cleared rather than restating 12,032 as though it
 were still the number.
 
+**One-shot calls are another matter (measured 2026-12-21, `openai-sub`).** Each
+`chat()` is a thread of its own. An ~8,000-token document shared by one-shot calls
+read back 0 tokens on four calls in a row, whether it stood in the message or in the
+system prompt, and on eight in another run; other runs hit on the third call, and on the sixth. The same document
+in one conversation read 99% or more on every later turn. Why the one-shot calls miss
+was not established. `tests/cache_reuse.py` is the measurement and
+`docs/cache-reuse.md` the record.
+
 **Anthropic: the opposite — you pay to write, and there is a TTL lever.** A live
 copilot turn read `cache_write 7039`. modelpass models this explicitly:
 `TokenUsage.cache_write_tokens` is its own field precisely so a cold prefix and
