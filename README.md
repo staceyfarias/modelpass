@@ -1477,10 +1477,10 @@ anywhere reporting it.
 ## Documents and other files
 
 On `anthropic-api`, `openai-api` and `google-api`, a user message can carry a
-whole PDF as a `DocumentBlock`. On the two subscription runtimes, `anthropic-sdk`
-(Claude) and `openai-sdk` (ChatGPT), it can carry a picture (`image/*`) in the
-current message, and nothing else: a PDF there, or an image in `history`, is
-refused before anything is sent. On `anthropic-api`, put the document first, mark
+whole PDF as a `DocumentBlock`. On the two subscription runtimes the current
+message can carry less: a picture (`image/*`), a PDF or a plain-text file on
+`anthropic-sdk` (Claude), and a picture only on `openai-sdk` (ChatGPT). Any other
+type there, or a file in `history`, is refused before anything is sent. On `anthropic-api`, put the document first, mark
 it with a `cache_control` breakpoint, and ask your questions after it. The second
 question then reads the document from the prompt cache instead of paying for it
 again:
@@ -1495,12 +1495,13 @@ for question in ("Summarize the leave policy.", "Who approves expenses?"):
     print(answer.text, answer.receipt.documents, answer.receipt.document_bytes)
 ```
 
-* **Three runtimes take any file, two take pictures.** `document_input` is
-  `supported` on `anthropic-api`, `openai-api` and `google-api`, and for images
-  only on `anthropic-sdk` and `openai-sdk`. On every other runtime, a call that
+* **Three runtimes take any file, two take some.** `document_input` is
+  `supported` on `anthropic-api`, `openai-api` and `google-api`; for `image/*`,
+  `application/pdf` and `text/plain` on `anthropic-sdk`; and for images only on
+  `openai-sdk`. On every other runtime, a call that
   carries a document raises `CapabilityNotSupported` before preflight and before anything
   is sent. The document is never flattened to text and never dropped.
-* **No subscription runtime takes a PDF.** Codex has no file input to send one
+* **A ChatGPT subscription takes no PDF.** Codex has no file input to send one
   through, so use an `openai-api` connection, which is billed separately from a
   ChatGPT plan.
 * **On `openai-sdk`, send PNG, JPEG, GIF, WebP or BMP.** Codex drops a picture it
@@ -1511,7 +1512,8 @@ for question in ("Summarize the leave policy.", "Who approves expenses?"):
 * **What travels with the file differs by runtime.** `cache_control` reaches the
   vendor on `anthropic-api` only. Elsewhere it is dropped and the receipt names
   the drop. `title` becomes the `filename` on `openai-api`, and an untitled
-  document is sent as `document.pdf`. It is not sent on `google-api`, because the
+  document is sent as `document.pdf`. Both Anthropic runtimes send it with a
+  document, and not with an image. It is not sent on `google-api`, because the
   Gemini API has no field for it.
 * **Size is the vendor's to enforce.** modelpass checks no limit, so an oversized
   file comes back as the vendor's own error.

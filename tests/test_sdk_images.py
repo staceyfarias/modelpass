@@ -1,4 +1,5 @@
-"""Images on the subscription runtime (``anthropic-sdk``, 2026-12-20).
+"""Files on the subscription runtime (``anthropic-sdk``): images 2026-12-20, PDFs
+and plain text 2026-12-21.
 
 The consumer that asked: King's Unit's newcomer tester plays from screenshots,
 one call a step, and its test runs moved onto the claude.ai subscription. A
@@ -13,9 +14,11 @@ What is held here, offline, against the real adapter with the SDK stood in:
    ``{"type": "user", "message": {"role": "user", "content": [...]}}`` dict
    whose content is the image block and the text, in the caller's order.
    Nothing is flattened, and the connect carries no string prompt.
-2. **Only images, only in the current message.** A PDF (or any other type) is
-   refused on ``document_input`` before preflight and before any client exists;
-   an image in history is refused with its own message.
+   A PDF and a ``text/plain`` file travel the same way, as the ``document``
+   blocks ``anthropic-api`` sends, title and all.
+2. **Only those three kinds, only in the current message.** Any other type, a
+   ``text/plain`` file that is not UTF-8, and any file in history are refused on
+   ``document_input`` before preflight and before any client exists.
 3. **Everything else is any call's.** ``schema=`` still goes out as
    ``output_format``, the run lands in the run log stamped ``subscription``,
    an API-key init message still raises, and a vendor refusal is a terminal.
@@ -48,6 +51,7 @@ from modelpass.types import (
     TextBlock,
 )
 from test_concurrent_runs import OfflineAnthropicAdapter
+from test_document_blocks import PDF
 
 #: The smallest valid PNG there is: one transparent pixel.
 PNG = bytes.fromhex(
@@ -246,11 +250,48 @@ def test_a_text_call_is_still_a_string_prompt(sub_bridge):
     assert client.queried == []
 
 
-# --- 2. only images, only in the current message --------------------------------
+def test_pdfs_and_text_go_out_as_document_blocks_beside_images_and_text_in_order(
+    sub_bridge,
+):
+    pdf = DocumentBlock(data=PDF, title="rules", cache_control={"type": "ephemeral"})
+    notes = DocumentBlock(data="Zoë moves first".encode(), media_type="text/plain", title="n")
+    untitled = DocumentBlock(data=b"plain", media_type="text/plain")
+    message = [TextBlock("Read:"), pdf, image(), notes, untitled, TextBlock("Who moves?")]
+    bridge, sdk, _ = sub_bridge(answered("Zoë"))
+    events = list(bridge.chat(connection="claude-sub", message=message))
+    assert terminal(events).status is TerminalStatus.OK
+    (client,) = sdk.clients
+    assert client.connect_prompts == [None]
+    (sent,) = client.queried
+    content = sent["message"]["content"]
+    assert [b["type"] for b in content] == [
+        "text", "document", "image", "document", "document", "text",
+    ]
+    # cache_control is not carried on this runtime; the title is.
+    assert content[1] == {
+        "type": "document",
+        "source": {
+            "type": "base64",
+            "media_type": "application/pdf",
+            "data": base64.b64encode(PDF).decode("ascii"),
+        },
+        "title": "rules",
+    }
+    assert content[3] == {
+        "type": "document",
+        "source": {"type": "text", "media_type": "text/plain", "data": "Zoë moves first"},
+        "title": "n",
+    }
+    assert "title" not in content[4]
+    logged = bridge.run_log.path.read_text("utf-8")
+    assert content[1]["source"]["data"] not in logged and "moves first" not in logged
 
 
-@pytest.mark.parametrize("media_type", ["application/pdf", "text/plain"])
-def test_a_non_image_document_is_refused_before_anything_is_sent(
+# --- 2. only those kinds, only in the current message ---------------------------
+
+
+@pytest.mark.parametrize("media_type", ["text/csv", "application/msword"])
+def test_a_type_not_carried_is_refused_before_anything_is_sent(
     sub_bridge, monkeypatch, media_type
 ):
     bridge, sdk, adapter = sub_bridge(answered())
@@ -260,12 +301,14 @@ def test_a_non_image_document_is_refused_before_anything_is_sent(
         list(
             bridge.chat(
                 connection="claude-sub",
-                message=[DocumentBlock(data=b"%PDF-1.4 x", media_type=media_type), TextBlock("q")],
+                message=[DocumentBlock(data=b"a,b", media_type=media_type), TextBlock("q")],
             )
         )
     assert excinfo.value.capability == "document_input"
     assert excinfo.value.runtime == "anthropic-sdk"
-    assert media_type in str(excinfo.value)
+    assert f"a {media_type} document is not carried here" in str(excinfo.value)
+    for carried in ("image/*", "application/pdf", "text/plain"):
+        assert carried in str(excinfo.value)
     assert "never flattened, never dropped" in str(excinfo.value)
     assert preflights == [] and sdk.clients == []
     assert not bridge.run_log.path.exists()
@@ -282,16 +325,42 @@ def test_an_image_in_history_is_refused_with_its_own_message(sub_bridge):
     assert sdk.clients == []
 
 
-def test_the_adapter_refuses_a_pdf_handed_to_it_directly():
+@pytest.mark.parametrize("media_type", ["application/pdf", "text/plain"])
+def test_a_document_in_history_is_refused_and_named(sub_bridge, media_type):
+    bridge, sdk, _ = sub_bridge(answered())
+    earlier = DocumentBlock(data=PDF, media_type=media_type)
+    with pytest.raises(CapabilityNotSupported, match=f"a {media_type} document in history"):
+        bridge.ask(
+            "claude-sub",
+            "and now?",
+            history=[Message(Role.USER, [earlier, TextBlock("q1")]), Message(Role.ASSISTANT, "a1")],
+        )
+    assert sdk.clients == []
+
+
+def test_text_that_is_not_utf8_is_refused_before_anything_is_sent(sub_bridge, monkeypatch):
+    bridge, sdk, adapter = sub_bridge(answered())
+    preflights: list[Any] = []
+    monkeypatch.setattr(adapter, "preflight", lambda request: preflights.append(request))
+    latin = DocumentBlock(data="Zoë".encode("latin-1"), media_type="text/plain")
+    with pytest.raises(CapabilityNotSupported, match="must be UTF-8"):
+        list(bridge.chat(connection="claude-sub", message=[latin, TextBlock("q")]))
+    assert preflights == [] and sdk.clients == []
+
+
+def test_the_adapter_refuses_a_type_it_does_not_carry_when_handed_it_directly():
     """The second lock, for a door other than the bridge."""
-    with pytest.raises(CapabilityNotSupported, match="application/pdf"):
-        split_prompt((Message(Role.USER, [DocumentBlock(data=b"%PDF"), TextBlock("q")]),))
+    csv = DocumentBlock(data=b"a,b", media_type="text/csv")
+    with pytest.raises(CapabilityNotSupported, match="text/csv"):
+        split_prompt((Message(Role.USER, [csv, TextBlock("q")]),))
 
 
 # --- 3. everything else is any call's --------------------------------------------
 
 
-def test_a_schema_with_an_image_goes_out_as_output_format(sub_bridge):
+@pytest.mark.parametrize("kind", ["image", "document"])
+def test_a_schema_with_a_file_goes_out_as_output_format(sub_bridge, kind):
+    attached = image() if kind == "image" else DocumentBlock(data=PDF)
     schema = {
         "type": "object",
         "properties": {"colour": {"type": "string"}},
@@ -304,14 +373,14 @@ def test_a_schema_with_an_image_goes_out_as_output_format(sub_bridge):
     events = list(
         bridge.chat(
             connection="claude-sub",
-            message=[image(), TextBlock("What colour?")],
+            message=[attached, TextBlock("What colour?")],
             schema=schema,
         )
     )
     assert sdk.options_kwargs["output_format"]["type"] == "json_schema"
     assert sdk.options_kwargs["output_format"]["schema"]["required"] == ["colour"]
     assert [b["type"] for b in sdk.clients[0].queried[0]["message"]["content"]] == [
-        "image",
+        kind,
         "text",
     ]
     structured = [e for e in events if isinstance(e, StructuredOutputEvent)]
@@ -355,16 +424,17 @@ def test_a_vendor_refusal_of_the_image_is_a_terminal_not_an_exception(sub_bridge
     assert "image exceeds" in (end.reason or "")
 
 
-def test_the_cell_says_images_and_nothing_else():
+def test_the_cell_names_the_three_kinds_it_carries():
     registry = CapabilityRegistry()
     assert registry.support(Runtime.ANTHROPIC_SDK, Capability.DOCUMENT_INPUT) is Support.SUPPORTED
     note = registry.note(Runtime.ANTHROPIC_SDK, Capability.DOCUMENT_INPUT) or ""
-    assert "2026-12-20" in note
-    assert "image/*" in note and "application/pdf" in note
+    assert "2026-12-20" in note and "2026-12-21" in note
+    assert "image/*, application/pdf and text/plain" in note
+    assert "test_pdfs_and_text_go_out_as_document_blocks" in note
     assert "test_an_image_goes_out_as_one_streaming_user_message" in note
 
 
-def test_a_failover_onto_the_subscription_refuses_a_pdf_before_it_runs(store):
+def test_a_failover_onto_the_subscription_refuses_an_uncarried_type_before_it_runs(store):
     """The narrower channel is asked on the failover gate too, not only on chat()."""
     from dataclasses import replace
 
@@ -405,10 +475,10 @@ def test_a_failover_onto_the_subscription_refuses_a_pdf_before_it_runs(store):
         },
         env={"MODELPASS_TEST_ANTHROPIC_KEY": "sk-ant-not-a-real-key-0123456789"},
     )
-    pdf = DocumentBlock(data=b"%PDF-1.4 x")
-    events = list(bridge.chat(connection="api", message=[pdf, TextBlock("q")]))
+    csv = DocumentBlock(data=b"a,b", media_type="text/csv")
+    events = list(bridge.chat(connection="api", message=[csv, TextBlock("q")]))
     assert sdk.clients == []
     end = terminal(events)
     assert end.status is TerminalStatus.QUOTA_EXHAUSTED
     assert "failover to 'claude-sub' could not run" in (end.reason or "")
-    assert "application/pdf" in (end.reason or "")
+    assert "text/csv" in (end.reason or "")

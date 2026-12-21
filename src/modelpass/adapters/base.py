@@ -804,8 +804,8 @@ class Adapter(abc.ABC):
         Asked by the bridge after the ``document_input`` cell passed and before
         preflight, so a narrower channel than "any file" refuses before anything
         is spent or sent. The default carries whatever the cell admits; an
-        adapter whose channel is narrower (``anthropic-sdk`` carries images in
-        the current user message only) overrides this and raises
+        adapter whose channel is narrower (``anthropic-sdk`` carries images, PDFs
+        and plain text, in the current user message only) overrides this and raises
         :class:`~modelpass.errors.CapabilityNotSupported`.
         """
         del messages

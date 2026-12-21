@@ -3803,8 +3803,8 @@ class Bridge:
             self._require_for_request(
                 adapter, resolved.runtime, Capability.DOCUMENT_INPUT, call_options, registry
             )
-            # A channel narrower than the cell (anthropic-sdk: images in the
-            # current message only, 2026-12-20) refuses here, before preflight.
+            # A channel narrower than the cell (anthropic-sdk: three kinds of
+            # file, in the current message only, 2026-12-20) refuses here, before preflight.
             adapter.check_documents(normalized)
         if any(m.audio for m in normalized):
             # Audio is refused the way a document is: never flattened, never
