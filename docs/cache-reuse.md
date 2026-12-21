@@ -18,3 +18,4 @@ from the last row for the same route as a change at the vendor or here.
 | 2026-12-21 | `anthropic-sdk` | session | claude-haiku-5-5 | 0%, 99%, 99% | reused |
 | 2026-12-21 | `openai-sdk` | one-shot | default | 0%, 0%, 0%, 0%, 0%, 0%, 0%, 0% | none (not promised) |
 | 2026-12-21 | `openai-sdk` | session | default | 0%, 100%, 100% | reused |
+| 2026-12-21 | `anthropic-api` | one-shot | claude-haiku-5-5 | 0%, 100%, 100% | reused |
