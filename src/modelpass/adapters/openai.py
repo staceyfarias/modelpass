@@ -386,6 +386,7 @@ from ..types import (
     AgentEvent,
     AudioBlock,
     AuthMode,
+    DocumentBlock,
     Message,
     Role,
     SessionInfo,
@@ -464,6 +465,7 @@ __all__ = [
     "mcp_config_args",
     "read_configured_cli_path",
     "read_configured_model",
+    "refuse_unsendable_documents",
     "render_prompt",
     "render_session_prompt",
     "resolve_transport",
@@ -954,21 +956,116 @@ def _refuse_history_audio(conversation: Sequence[Message]) -> None:
             )
 
 
+#: The image formats Codex reads, by the signature each file starts with, and the
+#: suffix the run's file is given. **Evidence, dated 2026-12-21**, codex-cli
+#: 0.179.0-alpha.5.1 on a ChatGPT login: PNG, JPEG, GIF, WebP and BMP pictures
+#: were each answered about; a TIFF, an SVG and a damaged PNG were not, and the
+#: turn still ended ``completed``. Codex decodes the file itself and, when it
+#: cannot, puts a line of text where the picture was and says nothing on the
+#: stream. That silence is why this list exists at all: elsewhere the vendor's
+#: refusal answers the type question, and here there is no refusal to report.
+_IMAGE_SIGNATURES: tuple[tuple[bytes, str], ...] = (
+    (b"\x89PNG\r\n\x1a\n", ".png"),
+    (b"\xff\xd8\xff", ".jpg"),
+    (b"GIF87a", ".gif"),
+    (b"GIF89a", ".gif"),
+    (b"BM", ".bmp"),
+)
+
+
+def _image_suffix(data: bytes) -> str | None:
+    """The suffix for an image Codex can read, from its bytes, or ``None``.
+
+    From the bytes and not the declared ``media_type``, because the bytes are
+    what Codex goes by: a PNG declared ``image/jpeg`` was read (2026-12-21), and
+    a TIFF declared ``image/png`` would be lost.
+    """
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    for signature, suffix in _IMAGE_SIGNATURES:
+        if data.startswith(signature):
+            return suffix
+    return None
+
+
+#: What this runtime's document channel carries, stated where it is enforced.
+_IMAGE_CHANNEL = (
+    "this runtime carries a DocumentBlock only as an image (image/*) in the "
+    "message being sent now, as a localImage item on the app-server's turn/start "
+    "(2026-12-21)"
+)
+
+
+def refuse_unsendable_documents(messages: Sequence[Message]) -> None:
+    """Refuse what the image channel cannot carry, before anything is sent.
+
+    Three refusals, each a ``CapabilityNotSupported`` naming ``document_input``:
+
+    * **Not an image.** Codex's input items have no file variant, so a PDF or a
+      text file has nothing to travel in (openai/codex#1797).
+    * **An image in a history turn.** ``localImage`` is a ``turn/start`` item and
+      exists for the turn being taken now; the history channels carry text here.
+    * **An image Codex would not read** (:data:`_IMAGE_SIGNATURES`). It would
+      drop the picture, answer anyway and report success.
+
+    What this cannot see is a damaged file with a good signature: telling that
+    apart takes an image decoder, which core does not have.
+    """
+    conversation = [m for m in messages if m.role is not Role.SYSTEM]
+    last = len(conversation) - 1
+    for index, message in enumerate(conversation):
+        for document in message.documents:
+            if not document.media_type.lower().startswith("image/"):
+                detail = (
+                    f"a {document.media_type} document is not carried here: "
+                    f"{_IMAGE_CHANNEL}. Codex has no input item for any other "
+                    "file, so it was refused before anything is sent -- never "
+                    "flattened, never dropped. Use an openai-api connection for "
+                    "that file"
+                )
+            elif index != last:
+                detail = (
+                    f"an image in history is not carried here: {_IMAGE_CHANNEL}, "
+                    "and history is sent as text. Describe the earlier picture in "
+                    "text, or send it again in the current message -- it was "
+                    "refused rather than dropped"
+                )
+            elif _image_suffix(document.data) is None:
+                detail = (
+                    f"the {document.media_type} image {document.title!r} is not a "
+                    "PNG, JPEG, GIF, WebP or BMP file by its first bytes, and "
+                    "those are the formats Codex was seen to read (2026-12-21). "
+                    "Given any other, Codex drops the picture, answers without it "
+                    "and reports success, so it was refused before anything is "
+                    "sent. Convert it to PNG"
+                )
+            else:
+                continue
+            raise CapabilityNotSupported(
+                Runtime.OPENAI_SDK.value,
+                Capability.DOCUMENT_INPUT.value,
+                "unsupported",
+                detail,
+            )
+
+
 def _current_turn_items(
     message: Message,
     audio_paths: Sequence[str],
+    image_paths: Sequence[str] = (),
     *,
     label: str = "",
     join: str = "",
 ) -> list[dict[str, str]]:
-    """One message as text and ``localAudio`` items, in block order.
+    """One message as text, ``localAudio`` and ``localImage`` items, in block order.
 
     Consecutive text blocks become one text item, joined with ``join`` (the
     caller's choice of :attr:`Message.text` or :attr:`Message.flat_text`
     joining), and each audio block becomes ``{"type": "localAudio", "path":
-    ...}`` with the next path. ``label`` goes on the first text item, or alone
-    in front when the message opens with audio. A count mismatch between the
-    message's audio and the paths raises: an audio block is never dropped.
+    ...}`` with the next path, each image ``{"type": "localImage", "path": ...}``
+    the same way (2026-12-21). ``label`` goes on the first text item, or alone in
+    front when the message opens with a file. A count mismatch between the
+    message's files and the paths raises: neither is ever dropped.
     """
     audio = message.audio
     if len(audio_paths) != len(audio):
@@ -977,9 +1074,16 @@ def _current_turn_items(
             f"{len(audio_paths)} file path(s) were given for them; an audio block "
             "is never dropped"
         )
+    if len(image_paths) != len(message.documents):
+        raise ValueError(
+            f"the current message carries {len(message.documents)} image(s) and "
+            f"{len(image_paths)} file path(s) were given for them; an image is "
+            "never dropped"
+        )
     items: list[dict[str, str]] = []
     texts: list[str] = []
     paths = iter(audio_paths)
+    images = iter(image_paths)
 
     def flush() -> None:
         text = join.join(t for t in texts if t) if join else "".join(texts)
@@ -993,14 +1097,22 @@ def _current_turn_items(
         if isinstance(block, AudioBlock):
             flush()
             items.append({"type": "localAudio", "path": next(paths)})
+        elif isinstance(block, DocumentBlock):
+            flush()
+            items.append({"type": "localImage", "path": next(images)})
         elif isinstance(block, TextBlock):
             texts.append(block.text)
     flush()
     return items
 
 
-def _no_stray_paths(audio_paths: Sequence[str]) -> None:
-    """Raise when audio file paths were given for a message that carries no audio."""
+def _no_stray_paths(audio_paths: Sequence[str], image_paths: Sequence[str] = ()) -> None:
+    """Raise when file paths were given for a message that carries no such file."""
+    if image_paths:
+        raise ValueError(
+            f"{len(image_paths)} image file path(s) were given for a message that "
+            "carries no image"
+        )
     if audio_paths:
         raise ValueError(
             f"{len(audio_paths)} audio file path(s) were given for a message that "
@@ -1009,7 +1121,9 @@ def _no_stray_paths(audio_paths: Sequence[str]) -> None:
 
 
 def app_server_input_items(
-    messages: tuple[Message, ...], audio_paths: Sequence[str] = ()
+    messages: tuple[Message, ...],
+    audio_paths: Sequence[str] = (),
+    image_paths: Sequence[str] = (),
 ) -> list[dict[str, str]]:
     """The D7 message list as ``TurnStartParams.input`` items. **The fallback.**
 
@@ -1020,7 +1134,9 @@ def app_server_input_items(
     ``codex.exe`` 0.151.0's own enum. ``localAudio`` is sent since 2026-12-14,
     for the audio blocks of the current message, with ``audio_paths`` the files
     they were written to (:func:`check_app_server_audio` says why history audio
-    is refused). The others are still never sent.
+    is refused). ``localImage`` is sent since 2026-12-21, for the images of the
+    current message, on the same terms (``image_paths``,
+    :func:`refuse_unsendable_documents`). The others are still never sent.
 
     **What this replaces**: ``_TRANSCRIPT_PREAMBLE``. On ``codex exec`` a
     conversation has to be flattened into one prompt string with an instruction
@@ -1045,20 +1161,25 @@ def app_server_input_items(
     """
     conversation = [m for m in messages if m.role is not Role.SYSTEM]
     _refuse_history_audio(conversation)
-    if conversation and conversation[-1].audio:
+    refuse_unsendable_documents(conversation)
+    if conversation and (conversation[-1].audio or conversation[-1].documents):
         last = conversation[-1]
         if len(conversation) == 1 and last.role is Role.USER:
-            return _current_turn_items(last, audio_paths)
+            return _current_turn_items(last, audio_paths, image_paths)
         return [
             *(
                 {"type": "text", "text": f"{_ROLE_LABELS[m.role]}: {m.flat_text}"}
                 for m in conversation[:-1]
             ),
             *_current_turn_items(
-                last, audio_paths, label=f"{_ROLE_LABELS[last.role]}: ", join="\n\n"
+                last,
+                audio_paths,
+                image_paths,
+                label=f"{_ROLE_LABELS[last.role]}: ",
+                join="\n\n",
             ),
         ]
-    _no_stray_paths(audio_paths)
+    _no_stray_paths(audio_paths, image_paths)
     if len(conversation) == 1 and conversation[0].role is Role.USER:
         return [{"type": "text", "text": conversation[0].text}]
     return [
@@ -1073,7 +1194,9 @@ def _conversation(messages: tuple[Message, ...]) -> list[Message]:
 
 
 def app_server_turn_input(
-    messages: tuple[Message, ...], audio_paths: Sequence[str] = ()
+    messages: tuple[Message, ...],
+    audio_paths: Sequence[str] = (),
+    image_paths: Sequence[str] = (),
 ) -> list[dict[str, str]]:
     """``TurnStartParams.input``: the **current** message and nothing else.
 
@@ -1093,15 +1216,17 @@ def app_server_turn_input(
     **Audio** (2026-12-14): a current message carrying
     :class:`~modelpass.types.AudioBlock` becomes text and ``localAudio`` items
     in block order, ``audio_paths`` naming the file each block was written to.
-    A message with no audio is the one text item it always was.
+    **Images** (2026-12-21) become ``localImage`` items the same way, from
+    ``image_paths``. A message with neither is the one text item it always was.
     """
     conversation = _conversation(messages)
     if not conversation:
-        _no_stray_paths(audio_paths)
+        _no_stray_paths(audio_paths, image_paths)
         return []
-    if conversation[-1].audio:
-        return _current_turn_items(conversation[-1], audio_paths)
-    _no_stray_paths(audio_paths)
+    refuse_unsendable_documents(conversation)
+    if conversation[-1].audio or conversation[-1].documents:
+        return _current_turn_items(conversation[-1], audio_paths, image_paths)
+    _no_stray_paths(audio_paths, image_paths)
     return [{"type": "text", "text": conversation[-1].text}]
 
 
@@ -1134,8 +1259,10 @@ def app_server_history_items(messages: tuple[Message, ...]) -> list[dict[str, An
     """
     conversation = _conversation(messages)
     # flat_text carries no audio, and an injected item has no driven audio shape:
-    # refused rather than replayed without it (2026-12-14).
+    # refused rather than replayed without it (2026-12-14). The same for an image
+    # in an earlier turn (2026-12-21).
     _refuse_history_audio(conversation)
+    refuse_unsendable_documents(conversation)
     return [
         {
             "type": "message",
@@ -1259,6 +1386,7 @@ def _turn_start_params(
     *,
     history_injected: bool = True,
     audio_paths: Sequence[str] = (),
+    image_paths: Sequence[str] = (),
 ) -> dict[str, Any]:
     """``TurnStartParams`` for one turn on an already-started thread.
 
@@ -1279,9 +1407,9 @@ def _turn_start_params(
     params: dict[str, Any] = {
         "threadId": thread_id,
         "input": (
-            app_server_turn_input(request.messages, audio_paths)
+            app_server_turn_input(request.messages, audio_paths, image_paths)
             if history_injected
-            else app_server_input_items(request.messages, audio_paths)
+            else app_server_input_items(request.messages, audio_paths, image_paths)
         ),
     }
     if request.schema is not None:
@@ -1818,6 +1946,37 @@ def _write_run_audio(messages: Sequence[Message]) -> tuple[str | None, tuple[str
         paths: list[str] = []
         for number, block in enumerate(audio, 1):
             path = os.path.join(folder, f"audio-{number}{_audio_suffix(block.media_type)}")
+            with open(path, "wb") as handle:
+                handle.write(block.data)
+            paths.append(path)
+    except BaseException:
+        _remove_run_dir(folder)
+        raise
+    return folder, tuple(paths)
+
+
+def _write_run_images(messages: Sequence[Message]) -> tuple[str | None, tuple[str, ...]]:
+    """Write the current message's images to a private directory for one run.
+
+    :func:`_write_run_audio` for pictures (2026-12-21), with the same promises:
+    bytes unaltered, neutral names (``modelpass-image-*/image-<n><suffix>``,
+    because the model sees the path), removed from the run's ``finally``, and
+    ``(None, ())`` when there is no image.
+
+    **A file rather than the protocol's inline ``image`` item**, which was driven
+    the same day and also works: Codex echoes the turn's input back in its
+    ``userMessage`` notifications, so an inline picture would come back twice as
+    base64 in the caller's own event stream. A path comes back as a path.
+    """
+    conversation = _conversation(tuple(messages))
+    images = conversation[-1].documents if conversation else ()
+    if not images:
+        return None, ()
+    folder = tempfile.mkdtemp(prefix="modelpass-image-")
+    try:
+        paths: list[str] = []
+        for number, block in enumerate(images, 1):
+            path = os.path.join(folder, f"image-{number}{_image_suffix(block.data)}")
             with open(path, "wb") as handle:
                 handle.write(block.data)
             paths.append(path)
@@ -4449,6 +4608,10 @@ class OpenAIAdapter(Adapter):
         # exec takes one prompt string on stdin; localAudio is a TurnStartParams
         # item and has no exec spelling (2026-12-14).
         Capability.AUDIO_INPUT: Support.UNSUPPORTED,
+        # exec does have ``--image FILE``, driven 2026-12-21, but it attaches the
+        # pictures to one prompt string, so their place among the text is lost.
+        # modelpass does not use it: a checked absence here, not in the vendor.
+        Capability.DOCUMENT_INPUT: Support.UNSUPPORTED,
     }
 
     def support_for(
@@ -4493,16 +4656,23 @@ class OpenAIAdapter(Adapter):
         the first ``next()``, as they always have; what is built here is only the
         run's own cancel state, so the stream can be cancelled alone.
         """
-        # Every Codex transport renders content with flat_text, which joins text
-        # blocks only: a document would vanish from the prompt. The bridge
-        # refuses that call first -- this is the second lock (2026-11-03).
-        refuse_documents(self.runtime, request.messages)
+        # exec renders content with flat_text, which joins text blocks only: a
+        # document would vanish from the prompt. app-server carries an image in
+        # the current message and nothing else (2026-12-21). The bridge refuses
+        # both first -- this is the second lock (2026-11-03).
+        if resolve_transport(request.options) == TRANSPORT_EXEC:
+            refuse_documents(self.runtime, request.messages)
+        self.check_documents(request.messages)
         # Audio has a channel on app-server only, and only within limits; the
         # bridge asked check_request first -- this is the second lock (2026-12-14).
         self.check_request(request)
         run = _CodexRun()
         self._runs.add(run)
         return RunStream(self._run(request, run), run.cancel)
+
+    def check_documents(self, messages: Sequence[Message]) -> None:
+        """Images in the current user message only; everything else refused."""
+        refuse_unsendable_documents(messages)
 
     def check_request(self, request: RunRequest) -> None:
         """Refuse audio this request's transport cannot carry (2026-12-14).
@@ -4759,6 +4929,7 @@ class OpenAIAdapter(Adapter):
         check_dynamic_tool_names(request.tools)
         run_dir: str | None = None
         audio_dir: str | None = None
+        image_dir: str | None = None
         cwd = request.options.get("cwd")
         if not cwd:
             cwd = run_dir = tempfile.mkdtemp(prefix="modelpass-codex-")
@@ -4808,6 +4979,7 @@ class OpenAIAdapter(Adapter):
             # Before the child starts, and inside the try whose finally removes
             # it: the files exist for exactly as long as this run does.
             audio_dir, audio_paths = _write_run_audio(request.messages)
+            image_dir, image_paths = _write_run_images(request.messages)
             try:
                 client.start()
                 isolation = self._isolation_thread_config(client, cwd)
@@ -4835,6 +5007,7 @@ class OpenAIAdapter(Adapter):
                         turn.thread_id,
                         history_injected=injected,
                         audio_paths=audio_paths,
+                        image_paths=image_paths,
                     ),
                 )
                 yield from self._drain_app_server(
@@ -4882,6 +5055,7 @@ class OpenAIAdapter(Adapter):
             client.close()
             _remove_run_dir(run_dir)
             _remove_run_dir(audio_dir)
+            _remove_run_dir(image_dir)
 
     def _isolation_thread_config(
         self, client: AppServerClient, cwd: str

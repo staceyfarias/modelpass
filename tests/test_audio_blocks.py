@@ -671,16 +671,13 @@ def test_audio_input_is_supported_on_openai_sdk_only_with_dated_evidence():
     other = registry.note(Runtime.OPENAI_API, Capability.AUDIO_INPUT) or ""
     assert "not known here" in other
     assert "test_a_runtime_with_no_audio_channel_refuses_before_any_network" in other
-    # The document cells are untouched.
-    assert registry.support(Runtime.OPENAI_SDK, Capability.DOCUMENT_INPUT) is (
-        Support.UNSUPPORTED
-    )
 
 
 def test_input_support_says_whether_the_runtime_carries_audio(tmp_path):
     bridge, _ = _bridge(tmp_path, _connection_for(Runtime.OPENAI_SDK))
     support = bridge.input_support("api")
-    assert support.carries_audio is True and support.carries_files is False
+    # Files too since 2026-12-21, for images (test_codex_images.py).
+    assert support.carries_audio is True and support.carries_files is True
     assert support.to_dict()["carries_audio"] is True
     api_bridge, _ = _bridge(tmp_path / "api", _api_connection())
     support = api_bridge.input_support("api")

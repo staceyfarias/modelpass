@@ -139,7 +139,7 @@ What each argument promises:
 
 | Argument | Contract |
 | --- | --- |
-| `message` | The new user turn. Required. A string, or a sequence of content blocks: `TextBlock`, and on `anthropic-api`, `openai-api` and `google-api` `DocumentBlock` (a file; §2.0a, §2.0b, §2.0d, §2.2). A document on any other runtime is refused with `CapabilityNotSupported` before preflight, never flattened or dropped. On `openai-sdk` (default app-server transport) also `AudioBlock` (an audio file, §2.2, 2026-12-14); audio anywhere else is refused the same way. |
+| `message` | The new user turn. Required. A string, or a sequence of content blocks: `TextBlock`, and on `anthropic-api`, `openai-api` and `google-api` `DocumentBlock` (a file; §2.0a, §2.0b, §2.0d, §2.2), which on `anthropic-sdk` and `openai-sdk` may be an image only (§2.2). A document on any other runtime is refused with `CapabilityNotSupported` before preflight, never flattened or dropped. On `openai-sdk` (default app-server transport) also `AudioBlock` (an audio file, §2.2, 2026-12-14); audio anywhere else is refused the same way. |
 | `history` | `Message` objects or `{"role": ..., "content": ...}` dicts, in the order given, ahead of `message`. Omitting it is the single-shot case. A document may appear in a user turn only; in an assistant turn it is a `ValueError`. |
 | `system_prompt` | The front of the cached prefix. **Keep it here rather than concatenating it into `message`** — that is the difference between every call after the first reading from cache and every call paying full price. Absent means the runtime's *minimal* prompt, which is a decision (D22): modelpass writes no prompt of its own. |
 | `model` | The model to ask for. The receipt names what was resolved. |
@@ -1936,7 +1936,7 @@ any cell is `bridge.registry.note(runtime, capability)`.
 | `api_key_auth` | supported | supported |
 | `sampling_controls` | **unsupported** | **unsupported** |
 | `max_output_tokens` | **unsupported** | **unsupported** |
-| `document_input` | **supported** (`image/*` only, current message) | **unsupported** |
+| `document_input` | **supported** (`image/*` only, current message) | **supported** (`image/*` only, current message; app-server, exec opt-out narrows it) |
 | `audio_input` | **unsupported** | **supported** (app-server; exec opt-out narrows it) |
 | `decisions` | **unsupported** | **unsupported** |
 
@@ -1954,7 +1954,7 @@ capability)` — rather than this page.
 `document_input` is the 2026-11-03 cell: can a call carry a whole document (a
 PDF `DocumentBlock`) to the model. It is `supported` on `anthropic-api` (§2.0a),
 `openai-api` (§2.0b) and `google-api` (§2.0d), **`supported` for images only on
-`anthropic-sdk`** (2026-12-20, below), and a **checked** `unsupported` on every
+`anthropic-sdk`** (2026-12-20, below) **and `openai-sdk`** (2026-12-21, below), and a **checked** `unsupported` on every
 other row, `openai-compatible` included. What was checked is
 modelpass's own adapters, which render content as text on those rows, so the
 cell describes this library and not the vendor. A call that carries a document
@@ -1972,7 +1972,7 @@ gate). `schema=` still goes out as `output_format`. Sessions (`send`) take text 
 
 **`document_input` says whether a runtime can carry a file, never which types.**
 Which types a model reads is the vendor's to say, and modelpass keeps no list of
-them (2026-11-04). `DocumentBlock.media_type` takes any well-formed `type/subtype`.
+them (2026-11-04), `openai-sdk` images excepted (below). `DocumentBlock.media_type` takes any well-formed `type/subtype`.
 Each adapter picks a wire shape by family: on `anthropic-api` an `image` block for
 `image/*`, a `PlainTextSourceParam` document for `text/plain` (which must be
 UTF-8), and a base64 document otherwise; on `openai-api` `input_image` for
@@ -1996,10 +1996,33 @@ Two things answer the type question:
 
 A vendor accepting a file is not proof the model read all of it.
 
-On `openai-sdk` the refusal also has nothing to build on yet. Codex's input types
-have no file item, so a PDF has no route through a ChatGPT subscription; the
-evidence is in §2.2a and the request is
-[openai/codex#1797](https://github.com/openai/codex/issues/1797).
+**On `openai-sdk` the channel is narrower than the cell too** (2026-12-21):
+
+* **What is sent.** Each `image/*` `DocumentBlock` in the *current* user message is
+  written unaltered to a private temporary folder
+  (`modelpass-image-*/image-<n>.png`) and sent as a `localImage` item on
+  `turn/start`, in block order beside the text. The folder is removed when the run
+  ends, however it ends. The model sees the neutral path; `title` is not sent.
+  `schema=` still goes out as `outputSchema`. The protocol's inline `image` item
+  works as well and is not used: Codex echoes the turn's input in its
+  notifications, so the picture would come back in the caller's event stream.
+* **PNG, JPEG, GIF, WebP or BMP only.** Codex decodes the picture itself. One it
+  cannot decode (seen with a TIFF, an SVG and a damaged PNG) is dropped, the
+  model answers without it, and the turn still ends `ok` with nothing on the
+  stream to say so. So the first bytes are checked, whatever `media_type` says, and
+  any other format is refused before preflight. This is the one place modelpass
+  keeps a list of types. It does not catch a damaged file with a good signature,
+  or one over Codex's own size limit; a 60 MB BMP was read, and the limit was not
+  found.
+* **Refused before preflight**, each with its own message, by `check_documents`:
+  every other type and an image in `history`. Codex's input types have no file
+  item, so a PDF has no route through a ChatGPT subscription; the evidence is in
+  §2.2a and the request is
+  [openai/codex#1797](https://github.com/openai/codex/issues/1797).
+* **`options={"transport": "exec"}` makes it `unsupported`** for that request.
+  `codex exec --image FILE` does work, but attaches the pictures to one prompt
+  string, so their place among the text is lost, and modelpass does not use it.
+* **Sessions (`send`) take text only.**
 
 `audio_input` is the 2026-12-14 cell: can a call carry an audio file (an
 `AudioBlock`) to the model. It is `supported` on `openai-sdk` only, on the
@@ -2146,7 +2169,8 @@ travels with the install.
 | 2026-12-15 | `decisions` and the `typesafe-api` row | TypeSafe's OpenAPI document, https://api.typesafe.ai/openapi.json, version 0.2.0 (`SystemOneRequest`, `NoulQuestion`, `ChoiceQuestion`, `ScoreQuestion`, their answers, `Usage`, the HTTP bearer scheme); `tests/test_decisions.py` against a fake transport and a loopback server. For the other rows: `codex app-server generate-json-schema` from `codex-cli` 0.151.0 and 0.177.3, with and without `--experimental`, which list no method taking typed questions | `decisions`, `usage_tokens` and `api_key_auth` `supported` on `typesafe-api`, and live-verified the same day by `tests/live/test_typesafe_api_live.py` (three tests green, answered by `jev-1.14.0`, 419 input tokens for a three-question call); `cache_automatic` `unverified` there and every other cell a checked `unsupported` |
 | 2026-12-15 | `decisions` on `openai-api` | OpenAI's "Create a decision" reference (developers.openai.com/api/reference/resources/decisions/methods/create) and Decisions guide; `openai` 2.32.0, installed, which has no `client.decisions` and does have a generic `post`; `tests/test_decisions_openai.py` against a fake client and against the real client over an `httpx.MockTransport` | `supported` on `openai-api`, sent through `client.post("/decisions")`, and live-verified the same day by `tests/live/test_openai_decisions_live.py` (both tests green, `gpt-6-luna`, 456 input tokens for a three-question call over an `input_json` state); a checked `unsupported` on the other seven rows. That `input_tokens` includes the cached and cache-write counts is read from the field names, and no cached call has been observed |
 | 2026-12-20 | `document_input` on `anthropic-sdk` | `claude_agent_sdk` 0.2.180, installed (`ClaudeSDKClient.query` writes each dict of an `AsyncIterable` prompt to the CLI's stdin as one stream-json line); driven with the SDK directly on Claude Code CLI 2.1.353 under a claude.ai login (an `image` block answered about the picture, a second turn kept it, `output_format` worked beside two screenshots); `tests/test_sdk_images.py` against a stand-in client | `supported` for `image/*` in the current user message only; PDFs, other types and images in history refused before preflight. Live-verified through modelpass the same day by `tests/live/test_sdk_images_live.py` (both tests green, `haiku`: plain answered "Red", with a schema `{'colour': 'Red'}`, both runs in the run log as `subscription`). Not driven: a vendor refusal of an image. Sessions unchanged |
-| 2026-11-04 | `document_input` on `openai-sdk` | `UserInput` and `ContentItem` in `codex-rs/protocol` on `openai/codex` main (latest release `rust-v0.166.0`); the `codex` 0.154.0 binary, which contains no `input_file` string; a third-party report on `openai/codex#1797` that `thread/inject_items` rejects `input_file` locally | Stays a checked `unsupported`. The route is closed in the Codex client. Revisit when `#1797` lands |
+| 2026-11-04 | `document_input` on `openai-sdk` | `UserInput` and `ContentItem` in `codex-rs/protocol` on `openai/codex` main (latest release `rust-v0.166.0`); the `codex` 0.154.0 binary, which contains no `input_file` string; a third-party report on `openai/codex#1797` that `thread/inject_items` rejects `input_file` locally | Stays a checked `unsupported`. The route is closed in the Codex client. Revisit when `#1797` lands. (Images moved on 2026-12-21, next row; this still holds for every other type) |
+| 2026-12-21 | `document_input` on `openai-sdk` | `codex app-server generate-json-schema` from `codex-cli` 0.179.0-alpha.5.1 (the Codex desktop app's program, OpenAI.Codex 26.1215.5372.0): `UserInput` is identical to the 0.177.3 excerpt in `tests/fixtures/appserver/`, with `image` (`url` or `fileId`) and `localImage` (`path`), without `--experimental`. Driven live the same day on that build under a ChatGPT login, model `gpt-6.2-sol`: a 64 by 64 red square was answered "Red" as an inline `image`, as `localImage`, and through `codex exec --image`; JPEG, GIF, WebP, BMP and a 60 MB BMP were read; a TIFF, an SVG and a damaged PNG were dropped and the turn still ended `ok`. `model/list` reports `image` for all 13 models. `tests/test_codex_images.py` holds the shipped code against the schema excerpt and a scripted app-server | `supported` for `image/*` in the current user message only, on the app-server transport; PDFs, other types, images in history and image formats Codex does not decode refused before preflight. Live half: `tests/live/test_codex_images_live.py`, owner-run, not yet driven through modelpass. Sessions unchanged |
 
 A code review on 2026-11-13 changed behaviour on every runtime and moved no cell.
 What it read: `claude-agent-sdk` 0.2.180's transport (the child environment is

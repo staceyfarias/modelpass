@@ -397,7 +397,8 @@ def test_input_support_reports_what_the_vendor_said(tmp_path):
 
 
 def test_input_support_separates_carrying_a_file_from_what_the_model_takes(tmp_path):
-    conn = _connection_for(Runtime.OPENAI_SDK)
+    # openai-compatible: openai-sdk carries images since 2026-12-21.
+    conn = _connection_for(Runtime.OPENAI_COMPATIBLE)
     bridge = _bridge_answering(tmp_path, conn, ("text", "image"))
     support = bridge.input_support("api")
     assert support.queried and not support.carries_files

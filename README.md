@@ -1477,9 +1477,10 @@ anywhere reporting it.
 ## Documents and other files
 
 On `anthropic-api`, `openai-api` and `google-api`, a user message can carry a
-whole PDF as a `DocumentBlock`. On `anthropic-sdk` (the Claude subscription) it can
-carry a picture (`image/*`) in the current message, and nothing else: a PDF there,
-or an image in `history`, is refused before anything is sent. On `anthropic-api`, put the document first, mark
+whole PDF as a `DocumentBlock`. On the two subscription runtimes, `anthropic-sdk`
+(Claude) and `openai-sdk` (ChatGPT), it can carry a picture (`image/*`) in the
+current message, and nothing else: a PDF there, or an image in `history`, is
+refused before anything is sent. On `anthropic-api`, put the document first, mark
 it with a `cache_control` breakpoint, and ask your questions after it. The second
 question then reads the document from the prompt cache instead of paying for it
 again:
@@ -1494,13 +1495,19 @@ for question in ("Summarize the leave policy.", "Who approves expenses?"):
     print(answer.text, answer.receipt.documents, answer.receipt.document_bytes)
 ```
 
-* **Three runtimes.** `document_input` is `supported` on `anthropic-api`,
-  `openai-api` and `google-api`. On every other runtime, a call that carries a
-  document raises `CapabilityNotSupported` before preflight and before anything
+* **Three runtimes take any file, two take pictures.** `document_input` is
+  `supported` on `anthropic-api`, `openai-api` and `google-api`, and for images
+  only on `anthropic-sdk` and `openai-sdk`. On every other runtime, a call that
+  carries a document raises `CapabilityNotSupported` before preflight and before anything
   is sent. The document is never flattened to text and never dropped.
-* **No subscription runtime takes one.** That includes `openai-sdk`: Codex has no
-  file input to send a PDF through, so use an `openai-api` connection, which is
-  billed separately from a ChatGPT plan.
+* **No subscription runtime takes a PDF.** Codex has no file input to send one
+  through, so use an `openai-api` connection, which is billed separately from a
+  ChatGPT plan.
+* **On `openai-sdk`, send PNG, JPEG, GIF, WebP or BMP.** Codex drops a picture it
+  cannot decode, answers without it and reports success, so modelpass reads the
+  first bytes and refuses any other format before the call. It cannot spot a
+  damaged file. Pictures need the default transport: with
+  `options={"transport": "exec"}` they are refused.
 * **What travels with the file differs by runtime.** `cache_control` reaches the
   vendor on `anthropic-api` only. Elsewhere it is dropped and the receipt names
   the drop. `title` becomes the `filename` on `openai-api`, and an untitled
@@ -1510,8 +1517,8 @@ for question in ("Summarize the leave policy.", "Who approves expenses?"):
   file comes back as the vendor's own error.
 * **User turns only.** A document in `system_prompt=` or in an assistant turn
   of `history=` is a `ValueError`.
-* **Any file type can be sent, and the vendor decides.** modelpass keeps no list
-  of supported types. `from_path` reads the type from the suffix using Python's
+* **Any file type can be sent on the API runtimes, and the vendor decides.**
+  modelpass keeps no list of supported types there. `from_path` reads the type from the suffix using Python's
   own table, and raises if the suffix is unknown, so pass `media_type=` for
   files like `.docx` or `.md`. Each runtime sends images and other files in its
   own shape. No file has been sent to a vendor live yet.
@@ -1528,7 +1535,8 @@ for question in ("Summarize the leave policy.", "Who approves expenses?"):
   file source, and it refuses `citations` / `context`, instead of dropping them.
 * **`Message.text` is text only.** Documents contribute no characters. Read the
   documents with `Message.documents`.
-* **The file never reaches disk through modelpass.** The receipt and the run log
+* **The file is not kept.** Only `openai-sdk` writes it to disk, because Codex
+  reads a picture from a path: a temporary file, removed when the run ends. The receipt and the run log
   record a count and a byte total, and `repr(block)` shows the title, size and
   SHA-256. A managed conversation (`bridge.conversations(...)`) refuses a
   document, because its history is stored to be replayed. Send documents with
@@ -1550,9 +1558,9 @@ support.inputs         # ("text", "image", "pdf"), as the vendor reported them
 | `openai-sdk` | `inputModalities` from `model/list` | `True` |
 | `openai-api`, `google-api` | Their model records have no such field | `False`: the vendor answers when you send |
 
-`queried=False` means nobody could say, not that nothing is accepted. On
-`openai-sdk`, `inputs` can list `image` while `carries_files` is `False`: the
-model takes images, but modelpass has no channel for a file on that runtime yet.
+`queried=False` means nobody could say, not that nothing is accepted.
+`carries_files` is `True` on the two subscription runtimes too, where the only
+file carried is a picture.
 
 ## Audio
 

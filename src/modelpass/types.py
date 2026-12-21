@@ -525,7 +525,9 @@ class DocumentBlock:
     receipt names the drop. ``title`` is sent as the ``filename`` on
     ``openai-api`` and not at all on ``google-api``.
 
-    **The bytes never leave memory through modelpass.** ``repr`` shows the
+    **The bytes are never kept by modelpass.** ``openai-sdk`` alone writes them to
+    disk, an image in a temporary file removed when the run ends, because Codex
+    reads a picture from a path (2026-12-21). ``repr`` shows the
     title, size and SHA-256, never the content, and a record that has to name a
     document writes :meth:`summary` instead of the block. A durable conversation
     refuses documents outright, because replaying its history would mean

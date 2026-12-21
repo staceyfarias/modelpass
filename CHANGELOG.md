@@ -29,6 +29,17 @@ work landed.
 
 ### Added
 
+- **Pictures on the ChatGPT subscription: `document_input` on `openai-sdk` is
+  `supported` for `image/*`** (2026-12-21). `Bridge.chat` / `Bridge.ask` write each
+  image of the current user message to a temporary file the run owns and send it
+  as a `localImage` item on the app-server's `turn/start`, its text beside it in
+  order; `schema=` still works. Refused before preflight: any other type, an image
+  in `history`, an image that is not PNG, JPEG, GIF, WebP or BMP by its first bytes
+  (Codex drops one it cannot decode and still reports success), and any document
+  with `options={"transport": "exec"}`. `InputSupport.carries_files` is now `True`
+  on this runtime. Sessions still take text. Live half:
+  `tests/live/test_codex_images_live.py`.
+
 - **Pictures on the subscription: `document_input` on `anthropic-sdk` is `supported`
   for `image/*`** (2026-12-20). `Bridge.chat` / `Bridge.ask` send a `DocumentBlock`
   of `image/*` in the current user message as an `image` content block in one

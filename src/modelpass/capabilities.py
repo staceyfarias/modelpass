@@ -727,6 +727,10 @@ STATIC_TABLE[Runtime.GOOGLE_API][Capability.DOCUMENT_INPUT] = Support.SUPPORTED
 #: ``check_documents`` narrows it, refusing every other type before preflight.
 #: Its note names the SDK read, the offline test and the live drive.
 STATIC_TABLE[Runtime.ANTHROPIC_SDK][Capability.DOCUMENT_INPUT] = Support.SUPPORTED
+#: ``openai-sdk`` (2026-12-21): the same narrow channel, as a ``localImage`` item
+#: on the app-server transport. The exec transport narrows it back
+#: (OpenAIAdapter._EXEC_SUPPORT).
+STATIC_TABLE[Runtime.OPENAI_SDK][Capability.DOCUMENT_INPUT] = Support.SUPPORTED
 
 #: Audio input (2026-12-14). One ``supported`` cell, ``openai-sdk``, and every
 #: other one a checked ``unsupported`` in the same sense as ``document_input``:
@@ -984,15 +988,42 @@ _SDK_IMAGE_NOTE = (
     "maps to an error terminal offline only. Sessions (send) still take text only"
 )
 
-#: ``openai-sdk`` has a second reason, and it is the vendor's client, not this
-#: library: adding a channel here has nothing to send through.
+#: ``openai-sdk`` carries images and nothing else (2026-12-21), and the "nothing
+#: else" is the vendor's client: there is no file item to send a PDF through.
 _CODEX_DOCUMENT_NOTE = (
-    f"{_DOCUMENT_UNSUPPORTED_NOTE}. Read 2026-11-04: Codex has no channel to build "
-    "on either. UserInput and ContentItem in codex-rs/protocol on openai/codex main "
-    "(latest release rust-v0.166.0) carry no file item, the codex 0.154.0 binary "
-    "contains no input_file string, and a third-party report on openai/codex#1797 "
-    "has thread/inject_items rejecting input_file locally, before any model call. "
-    "Revisit when that issue lands"
+    "**supported for image/* only** (2026-12-21; document_input's contract is "
+    "2026-11-03) on the default app-server transport, and every other type is "
+    "refused before anything is sent -- never flattened, never dropped. What "
+    "modelpass does: each DocumentBlock of image/* in the current user message is "
+    "written unaltered to a run-scoped temporary file under a neutral name and sent "
+    "as a localImage item on turn/start, its text beside it in block order "
+    "(tests/test_codex_images.py::test_the_app_server_turn_carries_local_image_"
+    "items_in_block_order); the file is removed when the run ends. An image in "
+    "history is refused with its own message. What the vendor takes, checked "
+    "2026-12-21 on codex-cli 0.179.0-alpha.5.1 (the desktop app's program, "
+    "OpenAI.Codex 26.1215.5372.0) under a ChatGPT login: 'codex app-server "
+    "generate-json-schema' lists UserInput variants 'image' (url or fileId) and "
+    "'localImage' (path), without --experimental, and both were driven, a red "
+    "square answered 'Red' on gpt-6.2-sol. The path is sent rather than the inline "
+    "item because Codex echoes the turn's input in its notifications, which would "
+    "put the picture in the caller's event stream. PNG, JPEG, GIF, WebP and BMP "
+    "were read, and a 60 MB BMP. **Codex drops a picture it cannot decode and "
+    "still ends the turn ok, with nothing on the stream to say so** (seen with a "
+    "TIFF, an SVG and a damaged PNG), so an image that is not one of those five "
+    "formats by its first bytes is refused here (tests/test_codex_images.py::test_"
+    "what_codex_cannot_carry_is_refused_before_anything_runs); a damaged file with "
+    "a good signature is not caught, nor is one over Codex's own size limit, which "
+    "was not found. **Narrowed by the exec opt-out**: 'codex exec --image FILE' "
+    "works too, but loses the pictures' place among the text, so modelpass does "
+    "not use it and options={'transport': 'exec'} makes this unsupported for that "
+    "request. The live half is tests/live/test_codex_images_live.py (marker "
+    "`live`, owner-run), not yet driven through modelpass. Sessions (send) still "
+    "take text only. Why no application/pdf: read 2026-11-04, UserInput and "
+    "ContentItem in codex-rs/protocol on openai/codex main (release rust-v0.166.0) "
+    "carry no file item, the codex 0.154.0 binary contains no input_file string, "
+    "and a third-party report on openai/codex#1797 has thread/inject_items "
+    "rejecting input_file locally. Revisit when that issue lands, and re-verify "
+    "images per Codex release"
 )
 
 #: Why a given cell says what it says, where the reason is not obvious.

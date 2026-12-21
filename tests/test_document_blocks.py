@@ -109,11 +109,13 @@ PDF_B64 = base64.b64encode(PDF).decode("ascii")
 EPHEMERAL = {"type": "ephemeral"}
 #: ``anthropic-sdk`` joined on 2026-12-20 for images only; its narrower channel
 #: (a PDF refused, an image in history refused) is held in test_sdk_images.py.
+#: ``openai-sdk`` joined on 2026-12-21 on the same terms, in test_codex_images.py.
 DOCUMENT_RUNTIMES = (
     Runtime.ANTHROPIC_API,
     Runtime.OPENAI_API,
     Runtime.GOOGLE_API,
     Runtime.ANTHROPIC_SDK,
+    Runtime.OPENAI_SDK,
 )
 
 
@@ -382,10 +384,10 @@ def test_a_failover_target_that_cannot_take_the_document_is_refused_before_it_ru
             guards=Guards(on_quota_exhausted=QuotaPolicy(QuotaAction.FAILOVER, "sub")),
         )
     )
-    # openai-sdk, which has no document channel at all. (anthropic-sdk carries
-    # images since 2026-12-20; its refusal of a PDF on failover is in
-    # test_sdk_images.py.)
-    store.add(replace(_connection_for(Runtime.OPENAI_SDK), name="sub"))
+    # openai-compatible, which has no document channel at all. (The subscription
+    # runtimes carry images since 2026-12-20 and 2026-12-21; their refusal of a
+    # PDF on failover is in test_sdk_images.py and test_codex_images.py.)
+    store.add(replace(_connection_for(Runtime.OPENAI_COMPATIBLE), name="sub"))
     exhausted = TerminalEvent(
         status=TerminalStatus.QUOTA_EXHAUSTED,
         connection="",
@@ -394,11 +396,14 @@ def test_a_failover_target_that_cannot_take_the_document_is_refused_before_it_ru
         reason="allowance exhausted",
     )
     api = FakeAdapter([exhausted], runtime=Runtime.ANTHROPIC_API)
-    agent = FakeAdapter([], runtime=Runtime.OPENAI_SDK)
+    agent = FakeAdapter([], runtime=Runtime.OPENAI_COMPATIBLE)
+    # Its chat cell is filled per connection, so the refusal here is the file's.
+    registry = CapabilityRegistry()
+    registry.refine(Runtime.OPENAI_COMPATIBLE, {"chat": True})
     bridge = Bridge(
         store=store,
-        registry=CapabilityRegistry(),
-        adapters={Runtime.ANTHROPIC_API: api, Runtime.OPENAI_SDK: agent},
+        registry=registry,
+        adapters={Runtime.ANTHROPIC_API: api, Runtime.OPENAI_COMPATIBLE: agent},
         env=dict(ENV),
     )
     events = list(bridge.chat(connection="api", message=[document(), TextBlock("q")]))
@@ -552,7 +557,7 @@ def test_a_managed_conversation_refuses_a_document_rather_than_store_it(tmp_path
 # --- 6. the capability cell ---------------------------------------------------------
 
 
-def test_document_input_is_supported_on_the_three_api_rows_and_anthropic_sdk_only():
+def test_document_input_is_supported_on_the_three_api_rows_and_the_two_subscription_rows():
     registry = CapabilityRegistry()
     assert Capability.DOCUMENT_INPUT.value == "document_input"
     for runtime in Runtime:
