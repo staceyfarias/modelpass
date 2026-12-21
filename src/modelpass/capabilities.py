@@ -984,9 +984,12 @@ _SDK_DOCUMENT_NOTE = (
     "document (2026-12-21) were each answered from. Driven live through modelpass by "
     "tests/live/test_sdk_images_live.py, on a claude-sub connection and haiku, each run "
     "in the run log as auth_mode subscription, status ok: images 2026-12-20, a red "
-    "square answered 'Red' and, with a schema, {'colour': 'Red'}. The PDF and text "
-    "half of that file is not yet driven. Not driven: a file the vendor refuses, "
-    "which maps to an error terminal offline only. Sessions (send) still take text only"
+    "square answered 'Red' and, with a schema, {'colour': 'Red'}; documents "
+    "2026-12-21, a one-page PDF read plain and with a schema, a text document read, a "
+    "PDF's title given back though the page does not show it, and a PDF, a text "
+    "document and an image answered from in one message. Not driven: a long or scanned "
+    "PDF, a title on a text document, and a file the vendor refuses, which maps to an "
+    "error terminal offline only. Sessions (send) still take text only"
 )
 
 #: ``openai-sdk`` carries images and nothing else (2026-12-21), and the "nothing

@@ -35,8 +35,8 @@ work landed.
   `document` block `anthropic-api` sends, `title` included, beside images and text
   in the caller's order; `schema=` still works. Refused before preflight: any other
   type, `text/plain` that is not UTF-8, and any file in `history`. The refusal
-  messages now name the three kinds carried. Sessions still take text. Live half:
-  `tests/live/test_sdk_images_live.py`.
+  messages now name the three kinds carried. Sessions still take text.
+  Live-verified the same day on `haiku` (`tests/live/test_sdk_images_live.py`).
 
 - **Pictures on the ChatGPT subscription: `document_input` on `openai-sdk` is
   `supported` for `image/*`** (2026-12-21). `Bridge.chat` / `Bridge.ask` write each
