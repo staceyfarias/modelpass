@@ -227,8 +227,8 @@ says those upgrades are safe or unsafe.
 **Why.** `new_chat`, `resume_chat` and `session.send` work on the subscription
 runtimes, but an API connection such as `anthropic-api` refuses them, because the
 vendor API holds no conversation between calls. Each caller then has to keep and
-resend the history itself. The King's Unit harness hit this when moving its AI seats
-from a subscription to API credits: it plays through chats, so its own
+resend the history itself. One consumer hit this when moving its sessions
+from a subscription to API credits: it works through chats, so its own
 `anthropic-api` connection could not be used without a replay layer of its own.
 
 A default session on the API runtimes would give every project that layer once.

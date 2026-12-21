@@ -1,6 +1,6 @@
 """Images on the ChatGPT subscription runtime (``openai-sdk``, 2026-12-21).
 
-The other half of ``tests/test_sdk_images.py``: King's Unit plays from
+The other half of ``tests/test_sdk_images.py``: a consumer sends
 screenshots on either subscription, and a picture to ``openai-sub`` was refused
 on the ``document_input`` cell. Codex takes one as a ``localImage`` item, a file
 path, on the app-server's ``turn/start``.

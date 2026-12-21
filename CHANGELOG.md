@@ -45,8 +45,8 @@ work landed.
   of `image/*` in the current user message as an `image` content block in one
   streaming-input user message, its text beside it in order; `schema=` still works.
   Other types and images in `history` stay refused before preflight (new adapter
-  hook `Adapter.check_documents`). Sessions still take text. Asked for by King's
-  Unit's newcomer tester; live-verified the same day on `haiku`
+  hook `Adapter.check_documents`). Sessions still take text. Live-verified the
+  same day on `haiku`
   (`tests/live/test_sdk_images_live.py`).
 
 - **`Bridge.decide` and the `typesafe-api` runtime** (2026-12-15). A decision
@@ -714,7 +714,7 @@ run on, the entry says so.
 - **A Codex chat session carries only what the caller sent** (2026-10-22). The
   2026-09-29 isolation covered stateless calls and left sessions out, so a
   `new_chat()` on the `app-server` transport still loaded the user's skills,
-  plugins, configured MCP servers and `personality`: a King's Unit playtest seat
+  plugins, configured MCP servers and `personality`: one consumer's session
   paid about 17,300 cold input tokens for a ~3,100-character first message, and
   again at every context rotation. A chat session now launches with
   `isolation_overrides()` and switches each configured MCP server off for its

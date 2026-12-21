@@ -59,6 +59,13 @@ from modelpass.runtimes import Runtime
 from modelpass.store import ConnectionStore
 from modelpass.types import AuthMode, Retryable
 
+#: The preflight refuses ``openai-api`` where the ``openai`` package is absent, even
+#: with a fake client, so these skip in the bare CI environment.
+NEEDS_SDK = pytest.mark.skipif(
+    not OpenAIAPIAdapter.is_available(),
+    reason="needs the modelpass[openai-api] extra: openai is not installed",
+)
+
 KEY_VAR = "MODELPASS_TEST_OPENAI_KEY"
 KEY = "sk-not-a-real-key-0123456789"
 ENV = {KEY_VAR: KEY}
@@ -341,6 +348,7 @@ def test_a_refusal_is_an_answer_to_any_question_type():
 # --- 2. the door ----------------------------------------------------------------------
 
 
+@NEEDS_SDK
 def test_openai_answers_come_back_under_the_callers_names(tmp_path):
     factory = Factory()
     bridge = bridge_for(tmp_path, factory)
@@ -367,6 +375,7 @@ def test_openai_answers_come_back_under_the_callers_names(tmp_path):
     assert factory.kwargs == [{"api_key": KEY, "base_url": None}]
 
 
+@NEEDS_SDK
 def test_a_decision_runs_on_the_decision_model_not_the_connections_chat_model(tmp_path):
     factory = Factory({**RESPONSE, "answers": RESPONSE["answers"][:1]})
     bridge = bridge_for(tmp_path, factory)
@@ -387,6 +396,7 @@ def test_a_decision_runs_on_the_decision_model_not_the_connections_chat_model(tm
     assert factory.posts[1]["body"]["model"] == "gpt-7-luna"
 
 
+@NEEDS_SDK
 def test_what_the_mapping_wrote_is_on_the_receipt(tmp_path):
     bridge = bridge_for(tmp_path, Factory({**RESPONSE, "answers": RESPONSE["answers"][:1]}))
 
@@ -402,6 +412,7 @@ def test_what_the_mapping_wrote_is_on_the_receipt(tmp_path):
     assert "input_json" in notes
 
 
+@NEEDS_SDK
 def test_a_refused_question_does_not_fail_the_others(tmp_path):
     answers = json.loads(json.dumps(RESPONSE["answers"]))
     answers[1] = {"type": "refusal", "name": "tone"}
@@ -416,6 +427,7 @@ def test_a_refused_question_does_not_fail_the_others(tmp_path):
     assert json.loads(json.dumps(decision.to_dict()))["answers"]["tone"] == {"type": "refusal"}
 
 
+@NEEDS_SDK
 def test_adecide_is_the_same_call_awaited(tmp_path):
     factory = Factory()
     bridge = bridge_for(tmp_path, factory)
@@ -427,6 +439,7 @@ def test_adecide_is_the_same_call_awaited(tmp_path):
     assert len(bridge.run_log.read()) == 1
 
 
+@NEEDS_SDK
 def test_a_rate_limit_that_names_a_wait_is_retryable_after_it(tmp_path):
     factory = Factory(FakeError(429, retry_after="5"))
     bridge = bridge_for(tmp_path, factory)
@@ -440,6 +453,7 @@ def test_a_rate_limit_that_names_a_wait_is_retryable_after_it(tmp_path):
     assert len(factory.posts) == 1
 
 
+@NEEDS_SDK
 def test_a_vendor_refusal_of_the_request_raises_with_its_status(tmp_path):
     bridge = bridge_for(tmp_path, Factory(FakeError(400)))
 
@@ -451,6 +465,7 @@ def test_a_vendor_refusal_of_the_request_raises_with_its_status(tmp_path):
     assert bridge.run_log.read()[0]["status"] == "error"
 
 
+@NEEDS_SDK
 def test_answers_that_cannot_all_be_read_are_an_error_and_still_billed(tmp_path):
     bridge = bridge_for(tmp_path, Factory({**RESPONSE, "answers": RESPONSE["answers"][:2]}))
 

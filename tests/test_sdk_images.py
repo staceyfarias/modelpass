@@ -1,8 +1,7 @@
 """Images on the subscription runtime (``anthropic-sdk``, 2026-12-20).
 
-The consumer that asked: King's Unit's newcomer tester plays from screenshots,
-one call a step, and its test runs moved onto the claude.ai subscription. A
-picture to ``claude-sub`` was refused on the ``document_input`` cell, so it
+The consumer that asked sends screenshots, one call a step, and its test runs
+moved onto the claude.ai subscription. A picture to ``claude-sub`` was refused on the ``document_input`` cell, so it
 stepped around modelpass to the Agent SDK -- and lost the run log and the auth
 check with it.
 
@@ -223,13 +222,13 @@ def test_an_image_goes_out_as_one_streaming_user_message_with_its_text_in_order(
 def test_history_travels_as_one_text_block_before_the_current_blocks():
     system, prompt = split_prompt(
         (
-            Message(Role.SYSTEM, "You play King's Unit."),
+            Message(Role.SYSTEM, "You play chess."),
             Message(Role.USER, "first move?"),
             Message(Role.ASSISTANT, "e4"),
             Message(Role.USER, [image("image/jpeg"), TextBlock("and now?")]),
         )
     )
-    assert system == "You play King's Unit."
+    assert system == "You play chess."
     assert isinstance(prompt, list)
     assert prompt[0] == {"type": "text", "text": "Human: first move?\n\nAssistant: e4"}
     assert prompt[1]["type"] == "image"

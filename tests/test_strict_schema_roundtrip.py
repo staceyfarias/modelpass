@@ -229,7 +229,7 @@ def _leaf(tmp_path, runtime, answer):
 
 @pytest.mark.parametrize("runtime", ["openai-sdk", "openai-api", "openai-compatible"])
 def test_the_leaf_strips_introduced_nulls_on_every_runtime_that_rewrites(tmp_path, runtime):
-    from langchain_core.messages import HumanMessage
+    HumanMessage = pytest.importorskip("langchain_core.messages").HumanMessage
 
     answer = {"keep": ["a.md"], "rationale": None, "tags": None}
     model, _ = _leaf(tmp_path, runtime, answer)
@@ -247,7 +247,7 @@ def test_the_leaf_strips_introduced_nulls_on_every_runtime_that_rewrites(tmp_pat
 
 @pytest.mark.parametrize("runtime", ["anthropic-sdk", "anthropic-api", "google-api"])
 def test_the_leaf_leaves_nulls_alone_where_nothing_was_rewritten(tmp_path, runtime):
-    from langchain_core.messages import HumanMessage
+    HumanMessage = pytest.importorskip("langchain_core.messages").HumanMessage
 
     answer = {"keep": ["a.md"], "rationale": None, "tags": []}
     model, _ = _leaf(tmp_path, runtime, answer)
