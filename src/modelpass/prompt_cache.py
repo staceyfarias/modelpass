@@ -576,6 +576,15 @@ def _map_breakpoints(
 #: already showed a system block over the floor read back against different
 #: messages).
 #:
+#: **Why move it, when 0.3.0 can send content blocks** (measured 2026-12-21, CLI
+#: 2.1.353, ``haiku``). A ``cache_control`` on the caller's own block does reach the
+#: vendor and is read back as well. But the CLI adds breakpoints of its own, so the
+#: vendor's rules bind the sum: a block whose lifetime differs from the CLI's is a
+#: 400 (``a ttl='1h' cache_control block must not come after a ttl='5m'``), and so
+#: is a second caller block (``A maximum of 4 blocks ... Found 5``). The CLI's
+#: lifetime drops from 1h to 5m by itself once an account is past its plan, so a
+#: working call would start failing. Moving text cannot fail that way.
+#:
 #: ``openai-sdk`` is not here yet, and that is an open question rather than a
 #: finding. OpenAI caches any exact prefix with no breakpoint to place, so a shared
 #: document at the start of the input should be read back as it is; but the one

@@ -728,3 +728,28 @@ def test_a_session_prompt_loses_its_markers(tmp_path):
     )
     assert request.system_prompt == "ab"
     assert request.cache_notes
+
+
+def test_a_picture_after_the_shared_text_stays_in_the_message():
+    """The text moves; a file cannot go into a system prompt and is sent as before."""
+    from modelpass.types import DocumentBlock
+
+    picture = DocumentBlock(data=b"\x89PNG", media_type="image/png")
+    question = TextBlock("what does it show?")
+    shared = TextBlock("the shared document", cache_control=CacheControl())
+    messages = (Message(Role.USER, (shared, picture, question)),)
+    arranged, notes = arrange_prompt_cache(messages, subscription(), CapabilityRegistry())
+    assert [m.role for m in arranged] == [Role.SYSTEM, Role.USER]
+    assert arranged[0].content == (TextBlock("the shared document"),)
+    assert arranged[1].content == (picture, question)
+    assert any("system prompt" in note for note in notes)
+
+
+def test_a_marked_picture_moves_nothing():
+    from modelpass.types import DocumentBlock
+
+    picture = DocumentBlock(data=b"\x89PNG", media_type="image/png", cache_control=CacheControl())
+    messages = (Message(Role.USER, (picture, TextBlock("what does it show?"))),)
+    arranged, _ = arrange_prompt_cache(messages, subscription(), CapabilityRegistry())
+    assert [m.role for m in arranged] == [Role.USER]
+    assert arranged[0].content[0].data == picture.data

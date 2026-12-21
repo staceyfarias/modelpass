@@ -1125,7 +1125,9 @@ document and then one of its chunks, several calls per document, on Haiku 5.5 โ€
 recorded 7.46M cache-write tokens and 51k cache reads. ยง3.6 records that a system
 block over the floor is read back against different messages.
 `tests/test_live_anthropic.py::test_a_shared_document_is_read_from_cache_on_the_next_call`
-is the live check, for the owner to run.
+is the live check, first run green on 2026-12-21. The same day, a ~9,000-token
+document over three calls: unmoved, 0 tokens read; moved, 8,858 read by each call
+after the first.
 
 `RunRequest.written_messages` keeps the messages as written, and a failover target
 arranges those for itself rather than inheriting another runtime's result.

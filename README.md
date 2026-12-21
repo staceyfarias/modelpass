@@ -1495,6 +1495,10 @@ says what happened:
 
 What to get right:
 
+* **Mark only text you trust.** What moves is read as part of the system prompt,
+  which a model follows more readily than a message. A document from a source you
+  do not control could carry instructions: leave it unmarked and pay the cache
+  write.
 * **Keep the system prompt byte-identical across calls.** Instructions first, then
   the shared document. A date, an id or a counter anywhere in it starts a new cache
   entry.
@@ -1510,7 +1514,8 @@ What to get right:
 
 What does not move: text after the last breakpoint, any breakpoint in a later
 message, a message with nothing after its breakpoint (there would be no question
-left), and documents (`DocumentBlock`), which this runtime does not take. Sessions
+left), and files (`DocumentBlock`: pictures, PDFs, text files), which stay in the
+message. Sessions
 (`new_chat()`, `new_worker()`) are unchanged: put the shared text in their
 `system_prompt=` yourself.
 
