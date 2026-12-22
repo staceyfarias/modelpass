@@ -39,27 +39,29 @@ def _client(module: str, flavour: str, base_url: str | None) -> Any:
     return factory(api_key="a-key", base_url=base_url)
 
 
-def _requests_sent(client: Any, flavour: str, status: int) -> int:
+def _requests_sent(client: Any, flavour: str, status: int, package: str) -> int:
     """How many requests one failing ``models.list`` puts on the wire."""
+    # anthropic 2.x sends over ``httpx2``; openai sends over ``httpx``.
+    http = pytest.importorskip("httpx2") if package == "anthropic" else httpx
     sent: list[Any] = []
 
     def answer(request: Any) -> Any:
         sent.append(request)
         # A one-millisecond wait: a client that does retry does it at once, so
         # the count is about the policy and the test is not about a sleep.
-        return httpx.Response(
+        return http.Response(
             status,
             headers={"retry-after-ms": "1"},
             json={"error": {"message": "scripted", "type": "scripted"}},
         )
 
-    transport = httpx.MockTransport(answer)
+    transport = http.MockTransport(answer)
     if flavour == "sync":
-        client._client = httpx.Client(transport=transport)
+        client._client = http.Client(transport=transport)
         with pytest.raises(Exception) as caught:
             client.models.list()
     else:
-        client._client = httpx.AsyncClient(transport=transport)
+        client._client = http.AsyncClient(transport=transport)
 
         async def go() -> None:
             await client.models.list()
@@ -84,7 +86,7 @@ def test_a_retryable_failure_is_sent_once(module, package, base_url, flavour, st
     pytest.importorskip(package)
     client = _client(module, flavour, base_url)
     assert client.max_retries == 0
-    assert _requests_sent(client, flavour, status) == 1
+    assert _requests_sent(client, flavour, status, package) == 1
 
 
 @pytest.mark.parametrize("flavour", FLAVOURS)

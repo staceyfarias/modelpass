@@ -167,7 +167,9 @@ def test_the_installed_sdks_type_the_shapes_modelpass_sends():
     assert {"type", "detail", "image_url"} <= set(
         typing.get_type_hints(ResponseInputImageParam)
     )
-    assert {"source", "type", "cache_control"} == set(typing.get_type_hints(ImageBlockParam))
+    # A subset since anthropic 2.x, which adds an optional ``transformations``
+    # that modelpass does not send (2.24.0, read 2026-12-21).
+    assert {"source", "type", "cache_control"} <= set(typing.get_type_hints(ImageBlockParam))
     assert {"data", "media_type", "type"} == set(typing.get_type_hints(PlainTextSourceParam))
 
 

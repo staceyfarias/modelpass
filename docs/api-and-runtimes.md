@@ -1281,7 +1281,7 @@ upgrade path, which is what that hook was built for, and `modelpass verify
 
 Status: **adapter landed; live cells pending owner drive.** Install it with the
 `anthropic-api` extra (`pip install "modelpass[anthropic-api]"`, which pins
-`anthropic>=0.40,<1`; the adapter was written against **0.97.0**).
+`anthropic>=2,<3` since 2026-12-21, run against **2.24.0**; the adapter was written against 0.97.0).
 
 ```python
 bridge.chat(connection="claude-api", message="...")            # streams
@@ -2446,9 +2446,7 @@ anchored model family:
 
 | Runtime / family | Rule | Read from |
 | --- | --- | --- |
-| `anthropic-api` (default) | all five; `max_tokens` **required**, default 4096; temperature ceiling 1.0; effort → `output_config.effort` | `anthropic` 0.97.0 typed surface |
-| `claude-sonnet-4-x`, `claude-haiku-4-x` | one of `temperature` / `top_p` | a downstream agent host's model factory, restated in its settings form |
-| the adaptive-thinking families | an effort request removes `temperature`, `top_p`, `top_k` | a RAG evaluation harness's reasoning module |
+| `anthropic-api` (every model) | `max_output_tokens` and `reasoning_effort` only; `max_tokens` **required**, default 4096; effort → `output_config.effort`. **No `temperature`, `top_p` or `top_k` since 2026-12-21**: dropped and named. Until then the 4.x models took one of `temperature` / `top_p`, and the adaptive-thinking families lost all three once an effort was asked for | `anthropic` 2.24.0 typed surface and API version `2026-10-21` (was 0.97.0) |
 | `openai-api` (default) | `temperature`, `top_p`, `max_output_tokens`; **no `top_k`** — the field is not in either create signature | `openai` 2.32.0 typed surface |
 | `google-api` (default) | `temperature`, `top_p`, **`top_k`**, `max_output_tokens`; effort → `thinking_config.thinking_level`; **never a `thinking_budget`** | `google-genai` 1.73.1 typed surface |
 | `o1` / `o3` / `o4` | no sampling at all; effort only | the same agent host and evaluation harness |
@@ -3260,9 +3258,9 @@ three different answers — `claude-opus-5` is `supported`, `claude-sonnet-4-6` 
 `unsupported`, `claude-haiku-4-5` is `unknown`. A runtime-level cell would be
 wrong for most pairs it covered.
 
-| runtime + model | verdict | mechanism | evidence (read 2026-09-22; the Anthropic rows 2026-11-10) |
+| runtime + model | verdict | mechanism | evidence (read 2026-09-22; the Anthropic rows 2026-11-10, Opus 5.6 and Sonnet 5.6 2026-12-21) |
 | --- | --- | --- | --- |
-| `anthropic-api` + Fable 5.2, Mythos 5.2, Fable 5.1, Mythos 5.1, Opus 5.5, Opus 5, Sonnet 5.5, Haiku 5.5 | `supported` | `anthropic_per_message_effort` | *"On Claude Fable 5.2, Claude Mythos 5.2, Claude Fable 5.1, Claude Mythos 5.1, Claude Opus 5.5, Claude Opus 5, Claude Sonnet 5.5, and Claude Haiku 5.5, use a per-message effort change, which keeps the prompt cache"*. Not on Sonnet 5.5 with `between_tools`, or on Haiku 5.5 with thinking disabled — a `role: "system"` message with empty `content` carrying `output_config.effort`, beta header `mid-conversation-output-config-2026-07-01` |
+| `anthropic-api` + Fable 5.2, Mythos 5.2, Fable 5.1, Mythos 5.1, Opus 5.6, Opus 5.5, Opus 5, Sonnet 5.6, Sonnet 5.5, Haiku 5.5 | `supported` | `anthropic_per_message_effort` | *"On Claude Fable 5.2, Claude Mythos 5.2, Claude Fable 5.1, Claude Mythos 5.1, Claude Opus 5.5, Claude Opus 5, Claude Sonnet 5.5, and Claude Haiku 5.5, use a per-message effort change, which keeps the prompt cache"*. Opus 5.6 and Sonnet 5.6 are on the per-message effort page's `supportedModels` list. Not on Sonnet 5.5 with `between_tools`, or on Haiku 5.5 with thinking disabled — a `role: "system"` message with empty `content` carrying `output_config.effort`, beta header `mid-conversation-output-config-2026-07-01` |
 | `anthropic-api` + the other effort-capable models | `unsupported` | — | *"Changing the `output_config.effort` value always invalidates message blocks"*, and models without per-message effort return 400 `output_config.effort requires a model that supports per-turn effort` (Claude Fable 5 named) |
 | `openai-api` + `gpt-6-astra` | `supported` | `openai_configuration_update` | a `{"type": "configuration_update", "reasoning": {"effort": …}}` input item with the request-level `reasoning.effort` left unchanged — *"this preserves the original prompt prefix for prompt caching"*. Astra only, single-agent mode, no adjacent updates, not with automatic compaction |
 | `openai-sdk` + `gpt-6-astra` | `experimental` | `codex_configuration_update` | `openai-codex` 0.154.0 types `ConfigurationUpdateResponseItem`; no vendor statement about the cache; `model/list` carries no `supports_reasoning_effort_updates` |

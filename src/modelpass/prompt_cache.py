@@ -917,6 +917,13 @@ _EXPERIMENTAL = EffortCacheContinuity.EXPERIMENTAL
 _UNSUPPORTED = EffortCacheContinuity.UNSUPPORTED
 _UNKNOWN = EffortCacheContinuity.UNKNOWN
 
+#: Models whose place on the list was read later than the date the shared
+#: detail string carries, so the detail can say so.
+_ANTHROPIC_PER_MESSAGE_READ: dict[str, str] = {
+    "claude-opus-5-6": "; this model read off the per-message effort page 2026-12-21",
+    "claude-sonnet-5-6": "; this model read off the per-message effort page 2026-12-21",
+}
+
 #: The Anthropic models whose documentation states that a per-message effort
 #: change keeps the cache, read off the vendor's own effort page on 2026-11-10:
 #: *"On Claude Fable 5.2, Claude Mythos 5.2, Claude Fable 5.1, Claude Mythos 5.1,
@@ -924,13 +931,22 @@ _UNKNOWN = EffortCacheContinuity.UNKNOWN
 #: per-message effort change, which keeps the prompt cache."* First read
 #: 2026-09-22, when the sentence named three; the 5.2 pair was added to it by
 #: 2026-11-10 (the 2026-11-05 read had 5.1 as its newest).
+#:
+#: Opus 5.6 and Sonnet 5.6 added 2026-12-21. The list has moved to its own page,
+#: "Per-message effort" (build-with-claude/effort-per-message), whose
+#: ``supportedModels`` front matter names the ten ids below; the effort page now
+#: says of each 5.6 model *"To change the level mid-conversation and keep the
+#: prompt cache, use per-message effort"*. Neither 5.6 model has a limit of the
+#: kind recorded below: thinking cannot be turned off on either.
 _ANTHROPIC_PER_MESSAGE_MODELS: tuple[str, ...] = (
     "claude-fable-5-2",
     "claude-mythos-5-2",
     "claude-fable-5-1",
     "claude-mythos-5-1",
+    "claude-opus-5-6",
     "claude-opus-5-5",
     "claude-opus-5",
+    "claude-sonnet-5-6",
     "claude-sonnet-5-5",
     "claude-haiku-5-5",
 )
@@ -961,7 +977,7 @@ _CONTINUITY: dict[Runtime, tuple[tuple[str, EffortContinuity], ...]] = {}
 
 
 #: The models Anthropic's effort page lists as supporting effort **and** which
-#: are not among the six above, read off that page's ``supportedModels`` front
+#: are not among the per-message models above, read off that page's ``supportedModels`` front
 #: matter on 2026-11-05. These are the pairs the documented negative actually
 #: covers: they take an effort setting, they do not take a per-message one, and
 #: the vendor says what changing the top-level value does to the cache.
@@ -1010,6 +1026,7 @@ def _anthropic_api_rows() -> tuple[tuple[str, EffortContinuity], ...]:
                 "output_config.effort keeps the cached prefix (beta header "
                 "mid-conversation-output-config-2026-07-01; platform.claude.com "
                 "effort and prompt-caching pages, read 2026-11-05"
+                f"{_ANTHROPIC_PER_MESSAGE_READ.get(model, '')}"
                 f"{_ANTHROPIC_PER_MESSAGE_LIMITS.get(model, '')}). modelpass "
                 "cannot send it -- anthropic 0.97.0 types message roles as "
                 "user|assistant with no per-message output_config"

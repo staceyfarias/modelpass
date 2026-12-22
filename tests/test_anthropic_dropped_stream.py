@@ -4,7 +4,8 @@
 server -- or a proxy in front of one -- that closes the SSE body cleanly after a
 few content deltas leaves the SDK holding a message whose ``stop_reason`` is
 still ``None`` (anthropic 0.97.0, ``get_final_message()``, driven here over an
-``httpx.MockTransport`` on 2026-11-13). ``anthropic-api`` used to report that as
+``httpx.MockTransport`` on 2026-11-13; over ``httpx2``, which anthropic 2.x
+sends on, since 2026-12-21). ``anthropic-api`` used to report that as
 ``ok``: half a sentence, recorded as a finished call.
 
 Unlike a chat-completions chunk, where ``finish_reason`` is a field a server may
@@ -24,7 +25,7 @@ from modelpass.adapters import anthropic_api
 from modelpass.adapters.anthropic_api import terminal_status
 from modelpass.types import TerminalEvent, TerminalStatus, TextDeltaEvent
 
-httpx = pytest.importorskip("httpx")
+httpx = pytest.importorskip("httpx2")
 
 
 def _sse(*events: dict[str, Any]) -> bytes:

@@ -196,9 +196,6 @@ class SamplingRules:
 
 _ALL = frozenset(SAMPLING_FIELDS)
 
-#: What a thinking request takes off an Anthropic adaptive-thinking call.
-_ADAPTIVE_REMOVES = frozenset({"temperature", "top_p", "top_k"})
-
 #: Agent runtimes take no *sampling* at all, and this is a *checked* absence
 #: rather than an unexamined one: ``grep -n 'temperature|top_p|top_k|max_tokens'``
 #: over ``adapters/anthropic.py``, ``adapters/openai.py`` and
@@ -249,11 +246,15 @@ _UNBUILT_SOURCE = (
 )
 
 _ANTHROPIC_API_SOURCE = (
-    "anthropic 0.97.0 Messages.create takes temperature, top_p, top_k and "
-    "max_tokens, and output_config.effort is "
-    "Literal['low','medium','high','xhigh','max'] "
-    f"(read from the installed SDK's typed surface, {SAMPLING_RULES_READ}); "
-    "modelpass's half is tests/test_adapter_anthropic_api.py section 8"
+    "anthropic 2.24.0 sends API version 2026-10-21, and its Messages.create and "
+    "Messages.stream take max_tokens and output_config and no temperature, "
+    "top_p or top_k (read from the installed SDK's typed surface, 2026-12-21). "
+    "The vendor's thinking-configuration page says the same of that API "
+    "version: temperature, top_p and top_k are 'None' for all models (read "
+    "2026-12-21). output_config.effort is "
+    "Literal['low','medium','high','xhigh','max']. Until 2026-12-21 this row "
+    "was read off anthropic 0.97.0, which took all three; modelpass's half is "
+    "tests/test_adapter_anthropic_api.py section 8"
 )
 
 _OPENAI_API_SOURCE = (
@@ -287,65 +288,24 @@ _TABLE: dict[Runtime, tuple[SamplingRules, tuple[tuple[str, dict[str, Any]], ...
     Runtime.ANTHROPIC_API: (
         SamplingRules(
             runtime=Runtime.ANTHROPIC_API,
-            has_model_rules=True,
-            accepted=_ALL,
-            ceilings={"temperature": 1.0},
+            # No sampling parameter on any model since the move to anthropic 2.x
+            # (2026-12-21): the SDK's request signature has none and API version
+            # 2026-10-21 takes none. So there is nothing for a model to refine,
+            # and the per-family rows that lived here -- one of
+            # temperature/top_p on claude-sonnet-4-x and claude-haiku-4-x, and
+            # the adaptive-thinking families losing all three once an effort
+            # was asked for -- are gone with the fields they were about. A
+            # temperature asked for is dropped and named on the receipt, as on
+            # the o-series below.
+            has_model_rules=False,
+            accepted=frozenset({"max_output_tokens", "reasoning_effort"}),
             required=frozenset({"max_output_tokens"}),
             defaults={"max_output_tokens": 4096},
             reasoning_parameter="output_config.effort",
             verified=True,
             source=_ANTHROPIC_API_SOURCE,
         ),
-        (
-            # **Longest token first.** ``_matches`` takes the first family that
-            # matches, and ``claude-sonnet-4-6`` is under both rules below, so an
-            # order that put the generic ``claude-sonnet-4`` first would hide the
-            # adaptive one. This is the ordering bug the RAG evaluation
-            # harness's anchored matching prevents at the token level, one level
-            # up.
-            #
-            # Adaptive thinking: the request is ``{"type": "adaptive"}`` with no
-            # budget and no sampling parameters at all. From the RAG evaluation
-            # harness's adaptive-family list (read 2026-09-13), whose comment
-            # states that ``budget_tokens`` is rejected and temperature/top_p/top_k
-            # are removed on these models. Sampling is accepted here when no
-            # effort is asked for; asking for effort removes it, and says so.
-            (
-                "claude-sonnet-4-6",
-                {
-                    "one_of": (("temperature", "top_p"),),
-                    "reasoning_removes": _ADAPTIVE_REMOVES,
-                },
-            ),
-            *(
-                (token, {"reasoning_removes": _ADAPTIVE_REMOVES})
-                for token in (
-                    "claude-fable-5",
-                    "claude-mythos-5",
-                    "claude-opus-5",
-                    "claude-sonnet-5",
-                    "claude-opus-4-8",
-                    "claude-opus-4-7",
-                    "claude-opus-4-6",
-                )
-            ),
-            # One of temperature or top_p, never both. Read off a downstream
-            # agent host's model factory and restated by its settings form,
-            # which refuses the pair in the UI -- two places in one app, which is
-            # one of the reasons this table exists. Deliberately *not* widened to
-            # ``claude-opus-4-*``: that host's rule names sonnet and haiku, this
-            # table copies evidence rather than extrapolating from it, and an opus 4.x
-            # outside the adaptive list gets the defaults and the
-            # "model rules unknown" note instead.
-            (
-                "claude-sonnet-4",
-                {"one_of": (("temperature", "top_p"),), "family": "claude-sonnet-4-x"},
-            ),
-            (
-                "claude-haiku-4",
-                {"one_of": (("temperature", "top_p"),), "family": "claude-haiku-4-x"},
-            ),
-        ),
+        (),
     ),
     # --- the second driven row (ticket 1.9) --------------------------------------
     Runtime.OPENAI_API: (

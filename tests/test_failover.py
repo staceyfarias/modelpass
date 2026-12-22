@@ -696,8 +696,9 @@ def test_the_second_receipt_says_what_sampling_it_applied(store):
     # The subscription leg could apply none of it, and said so.
     assert first.sampling_applied == {}
     assert second.sampling_requested == {"temperature": 0.0, "max_output_tokens": 256}
-    assert second.sampling_applied["max_output_tokens"] == 256
-    assert second.sampling_applied["temperature"] == 0.0
+    # anthropic-api takes a ceiling and no temperature (anthropic 2.x, 2026-12-21).
+    assert second.sampling_applied == {"max_output_tokens": 256}
+    assert any("temperature" in note for note in second.sampling_notes)
 
 
 def test_the_second_legs_ledger_line_carries_its_sampling(store):
@@ -713,8 +714,7 @@ def test_the_second_legs_ledger_line_carries_its_sampling(store):
     assert set(lines) == {"claude-sub", "claude-api"}
     second = lines["claude-api"]
     assert second["sampling_requested"] == {"temperature": 0.0, "max_output_tokens": 256}
-    assert second["sampling_applied"]["max_output_tokens"] == 256
-    assert second["sampling_applied"]["temperature"] == 0.0
+    assert second["sampling_applied"] == {"max_output_tokens": 256}
 
 
 def test_the_second_receipt_is_decorated_like_the_first(store):
