@@ -298,3 +298,84 @@ would remove and how much before removing anything.
 **Done when:** `modelpass clean --dry-run` reports the above on this machine,
 a real run removes only what it reported, and the throughput measurement is
 repeated after it.
+
+## Context window: size and current use, from one call (proposed 2026-12-21)
+
+**Why.** Two apps built on modelpass need to know how full a model's context
+window is, and neither can ask. GoTo Agents keeps its own history, sends it with
+`history=`, and estimates tokens as characters divided by 4. SoundBench uses
+managed conversations and limits by message count. SoundBench's roadmap
+("One Modelpass contract, provider-specific execution", 2 November 2026) asks
+modelpass for capacity discovery and current context usage before it builds
+compaction. The "History limits" item under "Sessions for the API runtimes"
+above needs the same number.
+
+The runtimes answer this question in different places and shapes, which is the
+kind of difference modelpass exists to report.
+
+**Read, not run (2026-12-21).** Nothing below was driven live.
+
+| Runtime | Where the vendor says it | State in modelpass |
+| --- | --- | --- |
+| `openai-sdk` (app-server) | `modelContextWindow` on every `thread/tokenUsage/updated`, beside `last` and the thread `total` | Stored on the turn in `adapters/codex_appserver.py` and passed on inside a `vendor_event`. No typed field. |
+| `anthropic-sdk` | `ClaudeSDKClient.get_context_usage()` returns `categories`, `totalTokens`, `maxTokens` (may be reduced by the autocompact buffer), `rawMaxTokens`, `percentage` and `model`. Read off `claude-agent-sdk` 0.2.190 in another project's environment. | Not called. |
+| `anthropic-api` | `max_input_tokens` on the model record, read off `anthropic` 2.17.0 in another project's environment. The API also has a token-counting endpoint. | Not read. modelpass allows `anthropic` 2.x as of 0.4.0, so the field is within reach. |
+| `openai-api`, `google-api`, `openai-compatible` | Not checked. | Nothing. |
+| Any | `maxInputTokens` on the connection, stated by the user | Stored and listed. Nothing reads it. |
+
+**Not yet known (measure first):**
+
+- What `get_context_usage()` costs in time on a live session, and whether it
+  can be called between turns without disturbing the session.
+- Whether `claude-agent-sdk` 0.2.159, the oldest version modelpass allows, has
+  the method. If not, the floor moves or the answer is `unknown` there.
+- Whether `modelContextWindow` is the raw window or the usable one, and whether
+  it changes within a thread.
+- Whether `last` on a Codex usage update is a fair reading of what the context
+  holds after that response.
+- What the OpenAI and Gemini model records say about window size.
+
+**Proposal:**
+
+1. **One typed answer.** `bridge.context(connection)` and `session.context()`
+   return a frozen `ContextReport`: the window size, the tokens in use, the
+   model, and for each number its source and the time it was observed. Sources
+   are `vendor` (the runtime or the model record said it), `connection`
+   (`maxInputTokens`) and `unknown`. A category breakdown is included where a
+   vendor gives one, in the vendor's own category names.
+2. **Unknown stays unknown.** No table of model names to sizes, for the reason
+   `maxInputTokens` already gives. A number a vendor did not report is `None`,
+   never 0 and never a guess. Where the vendor and the connection disagree, the
+   report carries both and says which is which.
+3. **Occupancy is not usage.** The tokens in use are what the context holds
+   now. They are never derived from a run's cumulative `TokenUsage`: a cached
+   prefix read six times is six usage entries and one copy in the window. The
+   two are separate types.
+4. **Free where the runtime already says.** On `openai-sdk` the report is filled
+   from the usage updates a turn already receives, so reading it costs nothing.
+   On `anthropic-sdk` it is a separate request to the runtime, made only when
+   the caller asks, and the report says so.
+5. **Stateless calls report size only.** A `chat(history=...)` call has no
+   retained context to measure. The report gives the window size where known
+   and leaves use as `unknown`. Counting a payload before sending it (the
+   Anthropic token-counting endpoint) is a possible later step, with its own
+   entry.
+6. **Capability cells.** `context_window_size` and `context_usage` per runtime,
+   moved only with a test and a dated note, as every other cell.
+
+**Not in this entry:** compaction (automatic or on request), trimming or
+summarizing history, and any budget across the parts of a prompt. Compaction is
+the next entry once this one reports real numbers. Budgets and what to keep are
+the app's decision and stay in the apps.
+
+**Done when:**
+
+- `session.context()` on `openai-sdk` and `anthropic-sdk` returns a window size
+  and tokens in use, each with its source, and the owner has run the live tests.
+- `bridge.context()` on an `anthropic-api` connection returns the window size
+  from the model record, or `unknown` with the reason.
+- A connection with `maxInputTokens` and no vendor figure reports that number
+  with source `connection`.
+- The cost of the `anthropic-sdk` request is measured and written here.
+- GoTo Agents or SoundBench shows the figure from this call in place of an
+  estimate.
