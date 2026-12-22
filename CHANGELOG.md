@@ -7,6 +7,29 @@ work landed.
 
 ### Changed
 
+- **`anthropic-api` moves to `anthropic` 2.x: the extra is now
+  `anthropic>=2,<3`** (2026-12-21, owner decision; was `>=0.40,<1`). Run against
+  2.24.0. An older install is refused with the usual install hint. What a
+  caller sees:
+  - **No `temperature`, `top_p` or `top_k` on any Claude model.** 2.x sends API
+    version `2026-10-21`, which takes none of them, and its request has no such
+    arguments. Each is dropped and named on the receipt. `max_output_tokens` and
+    `reasoning_effort` go as before. The per-family rules (one of
+    `temperature` / `top_p` on the 4.x models; all three removed once an effort
+    was asked for) are gone. `sampling_controls` stays `supported` on this
+    runtime for reasoning effort only.
+  - **The wire is unchanged for the key.** 2.x sends an API key as
+    `Authorization: Bearer`; modelpass keeps it in `x-api-key` and still sends
+    no `Authorization` header, so a `baseUrl` gateway sees what it saw before.
+  - **Nothing new comes from the environment.** Headers in
+    `ANTHROPIC_CUSTOM_HEADERS` are omitted, tracing from the
+    `ANTHROPIC_OPEN_TELEMETRY*` variables is off, and
+    `ANTHROPIC_WEBHOOK_SIGNING_KEY` is not kept on the client.
+  - **Two stop reasons are errors, not `ok`:** `schema_enforcement_failed` (a
+    structured answer that did not match its schema) and
+    `model_context_window_exceeded`.
+  Not driven live: `tests/live/test_anthropic_api_live.py` has not been run on
+  2.x. The per-message effort notes still describe 0.97.0 and were not re-read.
 - **Subscription connections run the desktop app's own program by default**
   (2026-11-30, owner decision; reverses D2's "`PATH` only" for these programs).
   `openai-sdk` runs the Codex desktop app's `codex.exe`, found through the MSIX
@@ -29,6 +52,13 @@ work landed.
 
 ### Added
 
+- **Claude Opus 5.6 and Sonnet 5.6** (2026-12-21). On `anthropic-api`:
+  `effort_cache_continuity` reads `supported` for `claude-opus-5-6` and
+  `claude-sonnet-5-6`, from the vendor's per-message effort page, and Sonnet 5.6
+  takes the 512-token cache floor Opus 5.6 already had. Read from the vendor's pages, not driven on
+  `anthropic-api`. Driven on `anthropic-sdk` the same day: one `claude-sub` call
+  to each id answered, the receipt named the id asked for, and the runtime
+  printed no `unrecognized_model` warning.
 - **PDFs and plain text on the Claude subscription: `document_input` on
   `anthropic-sdk` also carries `application/pdf` and `text/plain`** (2026-12-21).
   A `DocumentBlock` of either in the current user message goes out as the

@@ -827,6 +827,8 @@ def test_no_schema_means_no_output_config_on_the_wire():
         ("max_tokens", TerminalStatus.ERROR),
         ("refusal", TerminalStatus.ERROR),
         ("pause_turn", TerminalStatus.OK),
+        ("schema_enforcement_failed", TerminalStatus.ERROR),
+        ("model_context_window_exceeded", TerminalStatus.ERROR),
     ],
 )
 def test_each_stop_reason_maps_to_its_terminal_status(stop_reason, status):
@@ -1027,13 +1029,26 @@ def test_the_fake_matches_the_installed_sdk_shapes():
     from anthropic.types import Message as SDKMessage
     from anthropic.types import Usage as SDKUsage
 
-    assert anthropic.__version__.startswith("0."), anthropic.__version__
+    assert anthropic.__version__.startswith("2."), anthropic.__version__
     for name in FakeUsage.__dataclass_fields__:
         assert name in SDKUsage.model_fields
 
     annotation = SDKMessage.model_fields["stop_reason"].annotation
     reasons = set(_typing.get_args(_typing.get_args(annotation)[0]))
-    assert {"end_turn", "max_tokens", "stop_sequence", "tool_use", "refusal"} <= reasons
+    assert {
+        "end_turn",
+        "max_tokens",
+        "stop_sequence",
+        "tool_use",
+        "refusal",
+        "schema_enforcement_failed",
+        "model_context_window_exceeded",
+    } <= reasons
+    # The 2.x request has no sampling parameter, which is what the
+    # anthropic-api row in modelpass.sampling_rules says (2026-12-21).
+    assert not {"temperature", "top_p", "top_k"} & set(
+        _inspect.signature(Messages.stream).parameters
+    )
 
     accepted = set(_inspect.signature(Messages.stream).parameters)
     assert {

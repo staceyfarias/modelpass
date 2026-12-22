@@ -21,7 +21,9 @@ spent. A fake client could not hold this: the defect is in what the real
 constructor does with an argument it was not given.
 
 SDK surfaces read 2026-11-13: anthropic 0.97.0 (``Anthropic.__init__``,
-``auth_headers``, ``copy``), openai 2.32.0 (``OpenAI.__init__``,
+``auth_headers``, ``copy``; read again on 2.24.0, 2026-12-21, which sends over
+``httpx2``, takes extra headers from ``ANTHROPIC_CUSTOM_HEADERS`` and sends an
+API key as ``Authorization: Bearer``), openai 2.32.0 (``OpenAI.__init__``,
 ``default_headers``, ``copy``), google-genai 1.73.1 (``Client.__init__``,
 ``BaseApiClient.__init__``, ``_base_url.get_base_url``, ``retry_args``).
 """
@@ -42,6 +44,9 @@ AMBIENT = {
     "ANTHROPIC_API_KEY": "sk-ant-ambient-decoy",
     "ANTHROPIC_AUTH_TOKEN": "ambient-bearer-token",
     "ANTHROPIC_BASE_URL": "https://ambient-proxy.example",
+    "ANTHROPIC_CUSTOM_HEADERS": "X-Ambient: ambient-header\nx-api-key: ambient-header-key",
+    "ANTHROPIC_WEBHOOK_SIGNING_KEY": "ambient-webhook-key",
+    "ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE": "content",
     "OPENAI_API_KEY": "sk-ambient-decoy",
     "OPENAI_BASE_URL": "https://ambient-proxy.example/v1",
     "OPENAI_ORG_ID": "org-ambient",
@@ -75,8 +80,11 @@ def _factory(module: str, flavour: str) -> Any:
 class _Wire:
     """Records what a real Stainless client (anthropic, openai) puts on the wire."""
 
-    def __init__(self, status: int = 200) -> None:
+    def __init__(self, status: int = 200, http: Any = httpx) -> None:
         self.status = status
+        #: The HTTP library the client under test sends over: ``httpx`` for
+        #: openai, ``httpx2`` for anthropic 2.x.
+        self.http = http
         self.requests: list[Any] = []
 
     def _answer(self, request: Any) -> Any:
@@ -84,20 +92,26 @@ class _Wire:
         if self.status != 200:
             # A wait of one millisecond, so a client that does retry does it at
             # once and the count below is about the policy, not about a sleep.
-            return httpx.Response(
+            return self.http.Response(
                 self.status,
                 headers={"retry-after-ms": "1"},
                 json={"error": {"message": "scripted", "type": "scripted"}},
             )
-        return httpx.Response(200, json={"object": "list", "data": [], "has_more": False})
+        return self.http.Response(
+            200, json={"object": "list", "data": [], "has_more": False}
+        )
 
     def list_models(self, client: Any, flavour: str) -> Any:
         """One token-free ``models.list`` through ``client``'s own request path."""
         if flavour == "sync":
-            client._client = httpx.Client(transport=httpx.MockTransport(self._answer))
+            client._client = self.http.Client(
+                transport=self.http.MockTransport(self._answer)
+            )
             client.models.list()
         else:
-            client._client = httpx.AsyncClient(transport=httpx.MockTransport(self._answer))
+            client._client = self.http.AsyncClient(
+                transport=self.http.MockTransport(self._answer)
+            )
 
             async def go() -> None:
                 await client.models.list()
@@ -115,18 +129,46 @@ FLAVOURS = ("sync", "async")
 @pytest.mark.parametrize("flavour", FLAVOURS)
 def test_anthropic_client_sends_the_key_to_the_vendor_and_nothing_else(ambient, flavour):
     anthropic = pytest.importorskip("anthropic")
-    # The failure being prevented: the bare constructor takes all three.
+    httpx2 = pytest.importorskip("httpx2")
+    # The failure being prevented: the bare constructor takes its address, extra
+    # headers and a webhook key from the environment, and (2.x) sends the key
+    # as a bearer token.
     bare = anthropic.Anthropic(api_key=NAMED)
     assert str(bare.base_url).startswith("https://ambient-proxy.example")
-    assert bare.auth_headers.get("Authorization") == "Bearer ambient-bearer-token"
+    assert bare.auth_headers.get("Authorization") == f"Bearer {NAMED}"
+    assert bare.default_headers.get("X-Ambient") == "ambient-header"
+    assert bare.webhook_key == "ambient-webhook-key"
 
     client = _factory("anthropic_api", flavour)(api_key=NAMED, base_url=None)
-    sent = _Wire().list_models(client, flavour)
+    sent = _Wire(http=httpx2).list_models(client, flavour)
 
     assert sent.url.host == "api.anthropic.com"
     assert sent.headers["x-api-key"] == NAMED
     assert "authorization" not in sent.headers
+    assert "x-ambient" not in sent.headers
+    assert "traceparent" not in sent.headers
     assert "ambient" not in str(sent.url) + str(dict(sent.headers))
+    assert client.auth_token is None
+    assert client.webhook_key is None
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+def test_an_anthropic_sdk_older_than_2_is_refused_with_the_install_hint(
+    monkeypatch, flavour
+):
+    """The adapter is written for 2.x (2026-12-21). On 0.x the constructor has
+    no ``open_telemetry`` argument, so the refusal comes first and says how to
+    fix it."""
+    import types
+
+    from modelpass.adapters import anthropic_api
+    from modelpass.errors import RuntimeNotAvailable
+
+    factory = _factory("anthropic_api", flavour)
+    old = types.SimpleNamespace(__version__="0.97.0")
+    monkeypatch.setattr(anthropic_api.importlib, "import_module", lambda name: old)
+    with pytest.raises(RuntimeNotAvailable, match="anthropic-api"):
+        factory(api_key=NAMED, base_url=None)
 
 
 @pytest.mark.parametrize("flavour", FLAVOURS)
@@ -137,19 +179,25 @@ def test_anthropic_client_stays_clean_through_with_options(ambient, flavour):
     so a fix that only cleaned the first construction would leak on the second.
     """
     pytest.importorskip("anthropic")
+    httpx2 = pytest.importorskip("httpx2")
     client = _factory("anthropic_api", flavour)(api_key=NAMED, base_url=None)
-    sent = _Wire().list_models(client.with_options(timeout=5), flavour)
+    sent = _Wire(http=httpx2).list_models(client.with_options(timeout=5), flavour)
 
     assert sent.url.host == "api.anthropic.com"
+    assert sent.headers["x-api-key"] == NAMED
     assert "authorization" not in sent.headers
+    assert "ambient" not in str(sent.url) + str(dict(sent.headers))
 
 
 @pytest.mark.parametrize("flavour", FLAVOURS)
 def test_anthropic_client_keeps_the_connections_own_base_url(ambient, flavour):
     pytest.importorskip("anthropic")
+    httpx2 = pytest.importorskip("httpx2")
     client = _factory("anthropic_api", flavour)(api_key=NAMED, base_url=GATEWAY)
-    sent = _Wire().list_models(client, flavour)
+    sent = _Wire(http=httpx2).list_models(client, flavour)
     assert sent.url.host == "gateway.example"
+    # A gateway sees the header it saw before the move to anthropic 2.x.
+    assert sent.headers["x-api-key"] == NAMED
     assert "authorization" not in sent.headers
 
 

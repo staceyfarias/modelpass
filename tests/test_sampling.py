@@ -36,7 +36,12 @@ from modelpass.connections import Connection, CredentialRef, Guards
 from modelpass.preflight import plan_launch
 from modelpass.runlog import RunRecord, _normalize
 from modelpass.runtimes import AGENT_RUNTIMES, API_RUNTIMES, Runtime
-from modelpass.sampling_rules import SamplingPlan, plan_sampling, rules_for
+from modelpass.sampling_rules import (
+    SamplingPlan,
+    SamplingRules,
+    plan_sampling,
+    rules_for,
+)
 from modelpass.testing import FakeAdapter, fake_bridge
 from modelpass.types import (
     SAMPLING_FIELDS,
@@ -158,48 +163,71 @@ def test_top_k_is_dropped_on_openai_because_the_schema_has_no_such_field():
     assert "top_k not supported on gpt-4o, dropped" in plan.notes
 
 
-def test_an_anthropic_4x_model_takes_one_of_temperature_or_top_p():
-    """A downstream agent host states this rule twice -- in the model factory
-    and in the settings form. Here it is stated once."""
+@pytest.mark.parametrize(
+    "model",
+    ["claude-sonnet-4-5", "claude-opus-5", "claude-opus-5-6", "claude-sonnet-5-6"],
+)
+def test_no_sampling_parameter_reaches_any_anthropic_api_model(model):
+    """``anthropic`` 2.x sends API version 2026-10-21, which takes no temperature,
+    top_p or top_k on any model, and its request signature has none (read
+    2026-12-21). So all three are dropped and named, with or without an effort.
+
+    This replaced the per-family rules read off ``anthropic`` 0.97.0: one of
+    temperature/top_p on the 4.x models, and all three removed on the
+    adaptive-thinking families once an effort was asked for."""
     plan = plan_sampling(
-        Sampling(temperature=0.2, top_p=0.9), Runtime.ANTHROPIC_API, "claude-sonnet-4-5"
+        Sampling(temperature=0.3, top_p=0.9, top_k=40, max_output_tokens=256),
+        Runtime.ANTHROPIC_API,
+        model,
     )
-    assert plan.applied["temperature"] == 0.2
-    assert "top_p" not in plan.applied
+    assert plan.applied == {"max_output_tokens": 256}
+    for name in ("temperature", "top_p", "top_k"):
+        assert f"{name} not supported on anthropic-api, dropped" in plan.notes
+    effort = plan_sampling(
+        Sampling(temperature=0.0, reasoning_effort="high"), Runtime.ANTHROPIC_API, model
+    )
+    assert effort.applied["reasoning_effort"] == "high"
+    assert "temperature" not in effort.applied
+
+
+def test_a_one_of_group_keeps_the_first_member_and_names_the_rest():
+    """The mechanism, held on a rules row of its own now that no shipped row
+    uses it (the Anthropic 4.x rows did until 2026-12-21)."""
+    rules = SamplingRules(
+        runtime=Runtime.OPENAI_COMPATIBLE,
+        family="some-family",
+        accepted=frozenset({"temperature", "top_p"}),
+        one_of=(("temperature", "top_p"),),
+    )
+    plan = plan_sampling(
+        Sampling(temperature=0.2, top_p=0.9), Runtime.OPENAI_COMPATIBLE, rules=rules
+    )
+    assert plan.applied == {"temperature": 0.2}
     assert any("accepts one of them" in note for note in plan.notes)
 
 
-def test_adaptive_thinking_takes_the_sampling_parameters_off_the_call():
-    """A RAG evaluation harness's constraint, and its reason: a judge at
-    temperature 0 that
-    starts thinking is no longer at temperature 0, and a reader of a stored run
-    has to be able to see that."""
-    plan = plan_sampling(
+def test_a_thinking_request_takes_off_what_its_rules_say_it_removes():
+    """The other mechanism the Anthropic rows used until 2026-12-21. The
+    constraint rides *thinking*, not the model: without an effort the field
+    survives."""
+    rules = SamplingRules(
+        runtime=Runtime.OPENAI_COMPATIBLE,
+        family="some-family",
+        accepted=frozenset({"temperature", "reasoning_effort"}),
+        reasoning_parameter="effort",
+        reasoning_removes=frozenset({"temperature"}),
+    )
+    thinking = plan_sampling(
         Sampling(temperature=0.0, reasoning_effort="high"),
-        Runtime.ANTHROPIC_API,
-        "claude-opus-5",
+        Runtime.OPENAI_COMPATIBLE,
+        rules=rules,
     )
-    assert "temperature" not in plan.applied
-    assert plan.applied["reasoning_effort"] == "high"
-    assert any("adaptive thinking" in note for note in plan.notes)
-
-
-def test_sampling_survives_on_an_adaptive_model_when_no_effort_was_asked_for():
-    """The constraint rides *thinking*, not the model. Dropping temperature from
-    a call that never asked to think would be a rule invented one step wider
-    than the evidence for it."""
-    plan = plan_sampling(
-        Sampling(temperature=0.3), Runtime.ANTHROPIC_API, "claude-opus-5"
+    assert "temperature" not in thinking.applied
+    assert thinking.applied["reasoning_effort"] == "high"
+    plain = plan_sampling(
+        Sampling(temperature=0.3), Runtime.OPENAI_COMPATIBLE, rules=rules
     )
-    assert plan.applied["temperature"] == 0.3
-
-
-def test_the_longest_family_wins_so_an_adaptive_model_is_not_read_as_a_generic_one():
-    """``claude-sonnet-4-6`` is under both Anthropic rules. Order decides, and a
-    table whose order was an accident would apply the wrong one."""
-    rules = rules_for(Runtime.ANTHROPIC_API, "claude-sonnet-4-6")
-    assert rules.one_of == (("temperature", "top_p"),)
-    assert "temperature" in rules.reasoning_removes
+    assert plain.applied["temperature"] == 0.3
 
 
 def test_a_family_is_matched_at_a_token_boundary_and_never_by_substring():
@@ -231,8 +259,17 @@ def test_an_unknown_model_is_never_guessed_into_a_family():
     assert rules.reasoning_parameter is None
 
 
-def test_a_temperature_over_the_runtime_ceiling_is_coerced_and_named():
-    plan = plan_sampling(Sampling(temperature=1.8), Runtime.ANTHROPIC_API, MODEL)
+def test_a_temperature_over_a_ceiling_is_coerced_and_named():
+    """Held on a rules row of its own: the Anthropic row carried the 1.0 ceiling
+    until 2026-12-21, when that runtime stopped taking a temperature at all."""
+    rules = SamplingRules(
+        runtime=Runtime.OPENAI_COMPATIBLE,
+        accepted=frozenset({"temperature"}),
+        ceilings={"temperature": 1.0},
+    )
+    plan = plan_sampling(
+        Sampling(temperature=1.8), Runtime.OPENAI_COMPATIBLE, rules=rules
+    )
     assert plan.applied["temperature"] == 1.0
     assert any("accepts at most 1.0" in note for note in plan.notes)
 
@@ -247,9 +284,11 @@ def test_a_required_field_nobody_set_is_supplied_and_disclosed():
 
 def test_a_plan_that_changed_nothing_reports_honoured_and_no_notes():
     plan = plan_sampling(
-        Sampling(temperature=0.4, max_output_tokens=256), Runtime.ANTHROPIC_API, MODEL
+        Sampling(reasoning_effort="low", max_output_tokens=256),
+        Runtime.ANTHROPIC_API,
+        MODEL,
     )
-    assert plan.applied == {"temperature": 0.4, "max_output_tokens": 256}
+    assert plan.applied == {"reasoning_effort": "low", "max_output_tokens": 256}
     assert plan.notes == ()
     assert plan.honoured
 
@@ -469,15 +508,14 @@ def sent(**kwargs: Any) -> dict[str, Any]:
     return factory.clients[0].calls[0]
 
 
-def test_temperature_top_p_and_top_k_all_reach_the_messages_api():
-    """All three are in ``anthropic`` 0.97.0's ``Messages.create`` signature."""
+def test_temperature_top_p_and_top_k_never_reach_the_messages_api():
+    """None of the three is in ``anthropic`` 2.24.0's ``Messages.create``
+    signature, so sending one would raise before the request left."""
     call = sent(
         connection=api_connection("claude-3-haiku"),
         sampling=Sampling(temperature=0.3, top_p=0.8, top_k=40),
     )
-    assert call["temperature"] == 0.3
-    assert call["top_p"] == 0.8
-    assert call["top_k"] == 40
+    assert not {"temperature", "top_p", "top_k"} & set(call)
 
 
 def test_max_output_tokens_becomes_max_tokens():
@@ -520,15 +558,6 @@ def test_a_schema_and_an_effort_share_output_config_rather_than_overwriting():
     )
     assert call["output_config"]["effort"] == "low"
     assert "format" in call["output_config"]
-
-
-def test_a_model_that_takes_one_of_the_pair_gets_one_of_the_pair_on_the_wire():
-    call = sent(
-        connection=api_connection("claude-sonnet-4-5"),
-        sampling=Sampling(temperature=0.2, top_p=0.9),
-    )
-    assert call["temperature"] == 0.2
-    assert "top_p" not in call
 
 
 def test_an_adaptive_model_asked_to_think_sends_no_temperature():
@@ -607,16 +636,18 @@ def test_the_receipt_reports_requested_and_applied_before_the_run(tmp_path):
         "claude-key", sampling=Sampling(temperature=0.2, top_p=0.9)
     )
     assert receipt.sampling_requested == {"temperature": 0.2, "top_p": 0.9}
-    assert receipt.sampling_applied["temperature"] == 0.2
+    assert "temperature" not in receipt.sampling_applied
     assert "top_p" not in receipt.sampling_applied
-    assert receipt.sampling_notes
+    assert len(receipt.sampling_notes) >= 2
 
 
 def test_the_receipt_serializes_the_whole_report(tmp_path):
     bridge = api_bridge(tmp_path, Factory([text_round("ok")]))
-    data = bridge.preflight("claude-key", sampling=Sampling(temperature=0.4)).to_dict()
-    assert data["sampling_requested"] == {"temperature": 0.4}
-    assert data["sampling_applied"]["temperature"] == 0.4
+    data = bridge.preflight(
+        "claude-key", sampling=Sampling(temperature=0.4, max_output_tokens=64)
+    ).to_dict()
+    assert data["sampling_requested"] == {"temperature": 0.4, "max_output_tokens": 64}
+    assert data["sampling_applied"] == {"max_output_tokens": 64}
     assert isinstance(data["sampling_notes"], list)
     assert json.loads(json.dumps(data)) == data
 

@@ -78,6 +78,7 @@ import importlib
 import importlib.util
 import inspect
 import json
+import os
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
@@ -154,8 +155,10 @@ _PACKAGE = "anthropic"
 
 #: The installed SDK this adapter was written against and whose surface every
 #: capability note cites. Recorded as data rather than as prose because the notes
-#: are evidence, and evidence names its source. Read on 2026-09-13.
-SDK_VERSION_READ = "0.97.0"
+#: are evidence, and evidence names its source. Read on 2026-09-13 as 0.97.0;
+#: moved to the 2.x line on 2026-12-21, when the suite was run against 2.24.0.
+#: Notes elsewhere that name 0.97.0 are dated readings of that release.
+SDK_VERSION_READ = "2.24.0"
 
 #: What ``max_tokens`` is sent as when nobody said. The Messages API requires the
 #: field -- there is no "the model's default" to fall back to -- so an adapter
@@ -447,6 +450,14 @@ def terminal_status(message: Any) -> tuple[TerminalStatus, str | None]:
       a mock transport 2026-11-13). Reporting that ``ok`` is reporting half a
       sentence as a finished call.
 
+    * ``schema_enforcement_failed`` is ``error`` (2026-12-21). A structured
+      output or strict tool call that could not match its schema comes back as
+      a 200 with this reason and missing or unfinished JSON; the vendor's own
+      advice is to discard the output. In ``anthropic`` 2.24.0's ``StopReason``.
+    * ``model_context_window_exceeded`` is ``error`` (2026-12-21), for the
+      reason ``max_tokens`` is: the answer stopped because it ran out of room,
+      not because it was finished. In ``anthropic`` 2.24.0's ``StopReason``.
+
     Anything else -- ``pause_turn`` today, whatever the vocabulary grows next --
     is ``ok`` with the raw reason recorded, because an adapter inventing a
     verdict for a value it does not know is rule 3 broken in the other direction.
@@ -476,6 +487,18 @@ def terminal_status(message: Any) -> tuple[TerminalStatus, str | None]:
             TerminalStatus.ERROR,
             "the model asked for a tool this run did not declare, so the answer "
             "is unfinished",
+        )
+    if reason == "schema_enforcement_failed":
+        return (
+            TerminalStatus.ERROR,
+            "the answer did not match the schema this call asked for, so it is "
+            "missing or unfinished; discard it and retry",
+        )
+    if reason == "model_context_window_exceeded":
+        return (
+            TerminalStatus.ERROR,
+            "the answer stopped at the model's context window limit, so it is "
+            "unfinished",
         )
     return TerminalStatus.OK, str(reason)
 
@@ -1307,24 +1330,77 @@ def _vendor_failure(exc: Exception) -> tuple[TerminalStatus, str]:
 #: here, and always handed to the constructor, because a constructor given no
 #: ``base_url`` reads ``ANTHROPIC_BASE_URL`` -- and then the connection's key
 #: goes wherever the process environment says (D2). Read off
-#: ``anthropic.Anthropic.__init__``, anthropic 0.97.0, 2026-11-13.
+#: ``anthropic.Anthropic.__init__``, anthropic 0.97.0, 2026-11-13; still so in
+#: 2.24.0, read 2026-12-21.
 _DEFAULT_BASE_URL = "https://api.anthropic.com"
+
+#: The variable ``anthropic`` 2.x reads extra request headers from, one
+#: ``Name: value`` per line (``Anthropic.__init__``, 2.24.0, read 2026-12-21).
+_CUSTOM_HEADERS_ENV = "ANTHROPIC_CUSTOM_HEADERS"
+
+
+def _ambient_header_names() -> list[str]:
+    """The header names the SDK would take from the environment, as it spells them.
+
+    Parsed the way ``Anthropic.__init__`` parses the variable (2.24.0): split on
+    newlines, name before the first colon, stripped. The SDK merges those under
+    the constructor's own ``default_headers`` by exact spelling, so omitting one
+    needs the spelling the environment used.
+    """
+    names: list[str] = []
+    for line in os.environ.get(_CUSTOM_HEADERS_ENV, "").split("\n"):
+        colon = line.find(":")
+        if colon >= 0:
+            name = line[:colon].strip()
+            if name and name not in names:
+                names.append(name)
+    return names
+
+
+def _client_headers(sdk: Any, api_key: str) -> dict[str, Any]:
+    """The key in ``x-api-key``, no ``Authorization``, and no ambient header.
+
+    ``anthropic`` 2.x sends an API key as ``Authorization: Bearer`` (0.97.0 sent
+    ``x-api-key``). modelpass keeps the wire as it was -- the key in
+    ``x-api-key`` and no ``Authorization`` header at all -- so a connection whose
+    ``baseUrl`` is a gateway sees the header it saw before the move to 2.x
+    (2026-12-21). Every header ``ANTHROPIC_CUSTOM_HEADERS`` names is omitted,
+    under the environment's own spelling; where that spelling is one of these
+    two headers in another case, modelpass's value takes its place.
+    """
+    own: dict[str, tuple[str, Any]] = {
+        "authorization": ("Authorization", sdk.Omit()),
+        "x-api-key": ("X-Api-Key", api_key),
+    }
+    headers: dict[str, Any] = {}
+    for name in _ambient_header_names():
+        mine = own.pop(name.lower(), None)
+        headers[name] = mine[1] if mine is not None else sdk.Omit()
+    for spelling, value in own.values():
+        headers[spelling] = value
+    return headers
 
 
 def _client_kwargs(sdk: Any, *, api_key: str, base_url: str | None) -> dict[str, Any]:
     """The constructor arguments that leave the SDK nothing to discover (D2).
 
-    The SDK fills three arguments from the environment when they are ``None``
-    (``Anthropic.__init__``, anthropic 0.97.0, read 2026-11-13):
+    What ``Anthropic.__init__`` takes from outside its arguments (anthropic
+    2.24.0, read 2026-12-21; first read off 0.97.0 on 2026-11-13):
 
-    * ``api_key`` from ``ANTHROPIC_API_KEY`` -- always passed.
+    * Credentials -- ``ANTHROPIC_API_KEY``, ``ANTHROPIC_AUTH_TOKEN``,
+      ``ANTHROPIC_PROFILE``, the federation variables and the active profile on
+      disk. None is consulted when ``api_key`` is passed, and it always is.
     * ``base_url`` from ``ANTHROPIC_BASE_URL`` -- always passed: the
       connection's own, else the vendor's endpoint by name.
-    * ``auth_token`` from ``ANTHROPIC_AUTH_TOKEN``, sent as a second credential
-      in ``Authorization: Bearer``. The constructor has no value that means
-      "none" (``None`` is what triggers the lookup), so the *header* is omitted
-      instead. ``default_headers`` is what survives ``with_options()``/``copy()``,
-      which rebuild the client and read the environment again.
+    * Extra headers from ``ANTHROPIC_CUSTOM_HEADERS`` -- each one omitted, see
+      :func:`_client_headers`. ``default_headers`` is what survives
+      ``with_options()``/``copy()``, which rebuild the client and read the
+      environment again.
+    * Tracing from the ``ANTHROPIC_OPEN_TELEMETRY*`` variables, which can put
+      request content in spans and trace headers on the request -- turned off
+      by name. The variables apply only to a client given no option.
+    * ``webhook_key`` from ``ANTHROPIC_WEBHOOK_SIGNING_KEY``. It is never sent;
+      :func:`_sealed` takes it off the object.
     """
     return {
         "api_key": api_key,
@@ -1334,19 +1410,38 @@ def _client_kwargs(sdk: Any, *, api_key: str, base_url: str | None) -> dict[str,
         # quota failover behind two backoffs, ignore ``retry = "never"``, and
         # re-send a request the vendor may already have billed.
         "max_retries": 0,
-        "default_headers": {"Authorization": sdk.Omit()},
+        "open_telemetry": False,
+        "default_headers": _client_headers(sdk, api_key),
     }
 
 
 def _sealed(client: Any) -> Any:
-    """Drop the ambient bearer token the constructor may have picked up.
+    """Drop what the constructor may have picked up and does not send.
 
-    The omitted header already keeps it off the wire; this keeps it off the
-    object, so nothing that inspects the client finds a credential the
+    The constructor arguments already keep these off the wire; this keeps them
+    off the object, so nothing that inspects the client finds a credential the
     connection never named.
     """
     client.auth_token = None
+    client.webhook_key = None
     return client
+
+
+def _sdk() -> Any:
+    """The ``anthropic`` module, on the 2.x line this adapter is written for.
+
+    An older install is reported as the package being unavailable, with the
+    install hint that fixes it, because the alternative is a ``TypeError`` from
+    a constructor argument 0.x does not have.
+    """
+    try:
+        sdk = importlib.import_module(_MODULE)
+    except ImportError as exc:  # pragma: no cover - exercised by the extra being absent
+        raise RuntimeNotAvailable(Runtime.ANTHROPIC_API.value, _EXTRA, _PACKAGE) from exc
+    major = str(getattr(sdk, "__version__", "")).split(".", 1)[0]
+    if major.isdigit() and int(major) < 2:
+        raise RuntimeNotAvailable(Runtime.ANTHROPIC_API.value, _EXTRA, _PACKAGE)
+    return sdk
 
 
 def _default_client(*, api_key: str, base_url: str | None) -> Any:
@@ -1355,10 +1450,7 @@ def _default_client(*, api_key: str, base_url: str | None) -> Any:
     Every argument the SDK would otherwise fill from the process environment is
     stated here -- see :func:`_client_kwargs`.
     """
-    try:
-        sdk = importlib.import_module(_MODULE)
-    except ImportError as exc:  # pragma: no cover - exercised by the extra being absent
-        raise RuntimeNotAvailable(Runtime.ANTHROPIC_API.value, _EXTRA, _PACKAGE) from exc
+    sdk = _sdk()
     return _sealed(sdk.Anthropic(**_client_kwargs(sdk, api_key=api_key, base_url=base_url)))
 
 
@@ -1369,8 +1461,5 @@ def _default_async_client(*, api_key: str, base_url: str | None) -> Any:
     surface, so ticket 1.13's native ``arun`` needs no second dependency and no
     second pin -- which is why the extra is unchanged.
     """
-    try:
-        sdk = importlib.import_module(_MODULE)
-    except ImportError as exc:  # pragma: no cover - exercised by the extra being absent
-        raise RuntimeNotAvailable(Runtime.ANTHROPIC_API.value, _EXTRA, _PACKAGE) from exc
+    sdk = _sdk()
     return _sealed(sdk.AsyncAnthropic(**_client_kwargs(sdk, api_key=api_key, base_url=base_url)))

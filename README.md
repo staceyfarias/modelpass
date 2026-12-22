@@ -245,7 +245,7 @@ those come through the vendor's own distribution channel under the vendor's own 
 | *(none)* | `pip install modelpass` | the store, the CLI, the event and receipt core | — |
 | `anthropic` | `pip install "modelpass[anthropic]"` | `claude-agent-sdk` | `anthropic-sdk` (subscription) |
 | `openai` | `pip install "modelpass[openai]"` | `openai-codex` | `openai-sdk` (subscription) |
-| `anthropic-api` | `pip install "modelpass[anthropic-api]"` | `anthropic>=0.40,<1` | `anthropic-api` (metered key) |
+| `anthropic-api` | `pip install "modelpass[anthropic-api]"` | `anthropic>=2,<3` | `anthropic-api` (metered key) |
 | `openai-api` | `pip install "modelpass[openai-api]"` | `openai>=2,<3` | `openai-api` **and** `openai-compatible` |
 | `google-api` | `pip install "modelpass[google-api]"` | `google-genai>=1,<2` | `google-api` (metered key) |
 | *(none)* | `pip install modelpass` | nothing: one HTTP request with the standard library | `typesafe-api` (metered key, decisions only) |
@@ -1711,9 +1711,9 @@ for event in bridge.chat(
 
 **The honesty rule: modelpass sends what the model takes, and the receipt says
 what it sent.** Support varies *per model*, not only per runtime — GPT-5 accepts
-only `temperature=1.0`, several Anthropic 4.x models accept one of
-`temperature` or `top_p` but not both, the o-series accepts none of them, and an
-Anthropic model asked to think adaptively takes no sampling parameters at all.
+only `temperature=1.0`, the o-series accepts none of them, and on `anthropic-api`
+no model takes `temperature`, `top_p` or `top_k` (since the move to `anthropic`
+2.x on 2026-12-21; an output ceiling and a reasoning effort still go).
 A capability cell cannot express that, so it does not try: the cell says whether
 the *runtime's request schema* has the field, and every call carries its own
 report.
