@@ -16,7 +16,8 @@ work landed.
   `effort_cache_continuity` reads `supported` for `claude-opus-5-6` and
   `claude-sonnet-5-6`, from the vendor's per-message effort page, and Sonnet 5.6
   takes the 512-token cache floor Opus 5.6 already had. Read from the vendor's
-  pages, not driven on `anthropic-api`. Driven on `anthropic-sdk` the same day: one `claude-sub` call
+  pages; both ids answered on `anthropic-api` the same day (see the 2.x entry
+  below). Driven on `anthropic-sdk` the same day: one `claude-sub` call
   to each id answered, the receipt named the id asked for, and the runtime
   printed no `unrecognized_model` warning.
 
@@ -43,8 +44,12 @@ work landed.
   - **Two stop reasons are errors, not `ok`:** `schema_enforcement_failed` (a
     structured answer that did not match its schema) and
     `model_context_window_exceeded`.
-  Not driven live: `tests/live/test_anthropic_api_live.py` has not been run on
-  2.x. The per-message effort notes still describe 0.97.0 and were not re-read.
+  Driven live on 2.24.0 the same day, on an API-key connection: one call each
+  to `claude-sonnet-5-6` and `claude-opus-5-6` with a temperature asked for
+  (answered, the temperature dropped and named on the receipt), one `schema=`
+  call and one `achat` call on `claude-sonnet-5-6`. All four ended `ok`.
+  `tests/live/test_anthropic_api_live.py` itself has not been run on 2.x. The
+  per-message effort notes still describe 0.97.0 and were not re-read.
 - README and §3.6: on the ChatGPT subscription a shared document in **one-shot**
   calls is read back only sometimes (measured 2026-12-21). A conversation reads it
   on every turn.
