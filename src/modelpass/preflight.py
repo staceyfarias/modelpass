@@ -742,6 +742,12 @@ OPUS_5_CACHE_FLOOR_TOKENS = 512
 #: rather than over-promising it.
 _LOW_FLOOR_MODEL_FRAGMENTS = ("opus-5", "opus5")
 
+#: Sonnet 5.6 takes the same 512: its migration guide says the minimum
+#: cacheable prompt "drops from 1,024 ... to 512 tokens" (read 2026-12-21). Only
+#: 5.6 is named here. Other Sonnet versions were not read and keep the usual
+#: floor.
+_SONNET_5_6_FLOOR_FRAGMENTS = ("sonnet-5-6", "sonnet-5.6")
+
 
 def cache_floor_tokens(model: str | None) -> tuple[int, str]:
     """The minimum cacheable prefix for a model, and where the number came from.
@@ -758,6 +764,11 @@ def cache_floor_tokens(model: str | None) -> tuple[int, str]:
     lowered = model.lower()
     if any(fragment in lowered for fragment in _LOW_FLOOR_MODEL_FRAGMENTS):
         return OPUS_5_CACHE_FLOOR_TOKENS, f"the Opus 5 floor, from model {model!r}"
+    if any(fragment in lowered for fragment in _SONNET_5_6_FLOOR_FRAGMENTS):
+        return (
+            OPUS_5_CACHE_FLOOR_TOKENS,
+            f"the Sonnet 5.6 floor, from model {model!r}",
+        )
     return DEFAULT_CACHE_FLOOR_TOKENS, f"the usual floor, from model {model!r}"
 
 

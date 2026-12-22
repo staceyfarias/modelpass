@@ -52,6 +52,14 @@ def test_opus_5_gets_the_lower_floor_and_the_receipt_says_where_it_came_from():
     assert "Opus 5" in source
 
 
+def test_sonnet_5_6_gets_the_lower_floor_and_other_sonnets_do_not():
+    """Sonnet 5.6's migration guide names 512 (read 2026-12-21). 5.5 was not read."""
+    floor, source = cache_floor_tokens("claude-sonnet-5-6")
+    assert floor == OPUS_5_CACHE_FLOOR_TOKENS
+    assert "Sonnet 5.6" in source
+    assert cache_floor_tokens("claude-sonnet-5-5")[0] == DEFAULT_CACHE_FLOOR_TOKENS
+
+
 def test_an_unrecognized_model_gets_the_conservative_floor():
     """The failure direction is chosen: under-promise eligibility, never over-promise.
 

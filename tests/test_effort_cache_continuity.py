@@ -37,8 +37,10 @@ from modelpass.types import TokenUsage
         "claude-mythos-5-2",
         "claude-fable-5-1",
         "claude-mythos-5-1",
+        "claude-opus-5-6",
         "claude-opus-5-5",
         "claude-opus-5",
+        "claude-sonnet-5-6",
         "claude-sonnet-5-5",
         "claude-haiku-5-5",
     ],
@@ -50,6 +52,9 @@ def test_the_documented_anthropic_models_are_supported(model):
     Claude Opus 5.5, Claude Opus 5, Claude Sonnet 5.5, and Claude Haiku 5.5, use a
     per-message effort change, which keeps the prompt cache." (effort page, read
     2026-11-10)"
+
+    Opus 5.6 and Sonnet 5.6 are on the per-message effort page's
+    ``supportedModels`` list (read 2026-12-21).
     """
     verdict = effort_cache_continuity(Runtime.ANTHROPIC_API, model)
     assert verdict.capability is EffortCacheContinuity.SUPPORTED
@@ -74,7 +79,7 @@ def test_a_model_with_no_documented_limit_claims_none():
 def test_a_point_release_of_a_listed_model_is_not_the_listed_model():
     """``claude-opus-5-5`` is on the list on its own evidence, not through 5."""
     assert (
-        effort_cache_continuity(Runtime.ANTHROPIC_API, "claude-sonnet-5-6").capability
+        effort_cache_continuity(Runtime.ANTHROPIC_API, "claude-sonnet-5-7").capability
         is EffortCacheContinuity.UNKNOWN
     )
 
