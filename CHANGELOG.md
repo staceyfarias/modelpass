@@ -3,6 +3,21 @@
 Notable changes to modelpass (called `subpass` through 0.1.1). Dates are the day the
 work landed.
 
+## Unreleased
+
+### Fixed
+
+- **Tokens on a Claude subscription were counted more than once** (2026-12-24).
+  On `anthropic-sdk` one reply arrives as several messages, one per content block,
+  and each repeats the whole reply's usage; modelpass added them all. A 12-turn
+  conversation with tools reported 335,733 input tokens where its replies came to
+  189,132. Usage is now counted once per reply, by the reply's id, in runs and in
+  sessions. **`TokenUsage` on this runtime reads lower than before**, the
+  terminal's included, and `stop_at_tokens` and `warn_at_tokens` no longer fire
+  early; a limit raised to allow for the old counts can come down. Counts saved
+  from earlier versions are too high for any run whose replies had more than one
+  block. The API runtimes were not affected.
+
 ## 0.4.0 — 2026-12-21
 
 ### Added

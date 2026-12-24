@@ -138,6 +138,7 @@ class AssistantMessage:
     error: str | None = None
     stop_reason: str | None = None
     usage: dict[str, Any] | None = None
+    message_id: str | None = None
 
 
 @dataclass
@@ -998,6 +999,78 @@ def test_a_tool_loop_is_counted_once_across_its_turns():
     assert tracker.stopped is False
 
 
+def _one_reply_in_pieces():
+    """What Claude Code sends for one tool round: a message per content block.
+
+    Each piece carries the whole reply's usage and the reply's one ``message_id``.
+    Counts from a real run on ``claude-sub``, 2026-12-24.
+    """
+    first = {"input_tokens": 2, "cache_read_input_tokens": 2380,
+             "cache_creation_input_tokens": 1853, "output_tokens": 3}
+    second = {"input_tokens": 2, "cache_read_input_tokens": 4233,
+              "cache_creation_input_tokens": 625, "output_tokens": 3}
+    return [
+        AssistantMessage([ThinkingBlock("hm", "s")], usage=first, message_id="msg_1"),
+        AssistantMessage([ToolUseBlock("a", "mcp__caller__x", {})], usage=first,
+                         message_id="msg_1"),
+        AssistantMessage([ToolUseBlock("b", "mcp__caller__x", {})], usage=first,
+                         message_id="msg_1"),
+        AssistantMessage([ThinkingBlock("ok", "s")], usage=second, message_id="msg_2"),
+        AssistantMessage([TextBlock("done")], usage=second, message_id="msg_2"),
+        ResultMessage(usage={"input_tokens": 4, "cache_read_input_tokens": 6613,
+                             "cache_creation_input_tokens": 2478, "output_tokens": 855}),
+    ]
+
+
+def test_a_reply_that_arrives_in_pieces_is_counted_once():
+    tracker = GuardTracker(Guards(), "claude-sub")
+    counted = {}
+    reported = []
+    for message in _one_reply_in_pieces():
+        for event in map_message(message, counted=counted):
+            if isinstance(event, UsageEvent):
+                tracker.observe(event.usage, event.scope)
+                reported.append(event.scope)
+    assert tracker.total == TokenUsage(input_tokens=4, cached_input_tokens=6613,
+                                       cache_write_tokens=2478, output_tokens=855)
+    # One report per reply, then the run's own: a repeat says nothing new.
+    assert reported == [UsageScope.DELTA, UsageScope.DELTA, UsageScope.RUN_TOTAL]
+
+
+def test_a_later_piece_that_counts_more_adds_only_the_difference():
+    counted = {}
+    seen = [
+        event.usage
+        for output in (3, 3, 40)
+        for event in map_message(
+            AssistantMessage([TextBlock("x")], message_id="msg_1",
+                             usage={"input_tokens": 10, "output_tokens": output}),
+            counted=counted,
+        )
+        if isinstance(event, UsageEvent)
+    ]
+    assert seen == [TokenUsage(input_tokens=10, output_tokens=3), TokenUsage(output_tokens=37)]
+
+
+def test_replies_with_no_id_are_each_counted():
+    """An older SDK sends none. Too high is the safe side for a guard."""
+    counted = {}
+    message = AssistantMessage([TextBlock("x")], usage={"input_tokens": 10})
+    seen = [e for _ in range(2) for e in map_message(message, counted=counted)
+            if isinstance(e, UsageEvent)]
+    assert len(seen) == 2
+
+
+def test_a_guard_is_not_tripped_by_the_same_reply_twice():
+    tracker = GuardTracker(Guards(stop_at_tokens=9_000), "claude-sub")
+    counted = {}
+    for message in _one_reply_in_pieces()[:3]:
+        for event in map_message(message, counted=counted):
+            if isinstance(event, UsageEvent):
+                tracker.observe(event.usage, event.scope)
+    assert tracker.total.total_tokens == 4_238 and tracker.stopped is False
+
+
 def test_a_runaway_tool_loop_trips_the_guard_before_the_result_arrives():
     tracker = GuardTracker(Guards(stop_at_tokens=200), "claude-sub")
     fired = []
@@ -1568,6 +1641,35 @@ def test_a_session_turn_that_meets_a_401_tells_the_caller_to_log_in(
     assert isinstance(terminal, TerminalEvent)
     assert terminal.status is TerminalStatus.ERROR
     assert "re-run 'claude /login'" in terminal.reason
+    handle.close()
+
+
+def _prompt_tokens_reported(events) -> list[int]:
+    return [e.usage.prompt_tokens for e in events
+            if isinstance(e, UsageEvent) and e.scope is UsageScope.DELTA]
+
+
+def test_a_stateless_run_counts_each_reply_once(monkeypatch, subscription_request):
+    """The record of what was counted is on the run path, not only in the mapper."""
+
+    class PiecesClient(FakeClient):
+        async def receive_response(self):
+            for message in _one_reply_in_pieces():
+                yield message
+
+    class PiecesSdk(RecordingSdk):
+        def ClaudeSDKClient(self, options):
+            return PiecesClient(options)
+
+    monkeypatch.setattr(AnthropicAdapter, "_sdk", staticmethod(lambda: PiecesSdk()))
+    events = list(AnthropicAdapter().run(subscription_request))
+    assert _prompt_tokens_reported(events) == [4_235, 4_860]
+
+
+def test_a_session_turn_counts_each_reply_once(monkeypatch, session_request):
+    sdk = SessionSdk(turns=[_one_reply_in_pieces()])
+    handle = session_adapter(monkeypatch, sdk).open_session(session_request())
+    assert _prompt_tokens_reported(handle.send("hello")) == [4_235, 4_860]
     handle.close()
 
 

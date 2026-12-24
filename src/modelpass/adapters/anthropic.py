@@ -886,6 +886,42 @@ def token_usage(usage: Mapping[str, Any] | None) -> TokenUsage:
     )
 
 
+def _not_yet_counted(
+    usage: TokenUsage, message_id: Any, counted: MutableMapping[str, TokenUsage] | None
+) -> TokenUsage | None:
+    """The part of a reply's usage no earlier piece of it has reported.
+
+    ``None`` when there is nothing new. A later piece may count more than an
+    earlier one, so the difference is taken and not only the first. A message with
+    no id is reported whole: an SDK that sends none gives nothing to match on, and
+    for a guard too high is the safe side.
+    """
+    if counted is None or not isinstance(message_id, str) or not message_id:
+        return usage
+    before = counted.get(message_id)
+    if before is None:
+        counted[message_id] = usage
+        return usage
+
+    def more(name: str) -> int:
+        return max((getattr(usage, name) or 0) - (getattr(before, name) or 0), 0)
+
+    names = ("input_tokens", "output_tokens", "cached_input_tokens", "cache_write_tokens")
+    new = {name: more(name) for name in names}
+    thought = more("reasoning_output_tokens")
+    if not any(new.values()) and not thought:
+        return None
+    counted[message_id] = TokenUsage(
+        **{name: getattr(before, name) + new[name] for name in names},
+        reasoning_output_tokens=(
+            usage.reasoning_output_tokens
+            if before.reasoning_output_tokens is None
+            else before.reasoning_output_tokens + thought
+        ),
+    )
+    return TokenUsage(**new, reasoning_output_tokens=thought or None)
+
+
 def _terminal_status(
     result: Any, auth_mode: AuthMode | None = None
 ) -> tuple[TerminalStatus, str | None]:
@@ -1016,6 +1052,7 @@ def map_message(
     schema: Mapping[str, Any] | None = None,
     schema_name: str = "",
     auth_mode: AuthMode | None = None,
+    counted: MutableMapping[str, TokenUsage] | None = None,
 ) -> list[AgentEvent]:
     """Map one SDK message onto zero or more normalized events.
 
@@ -1043,6 +1080,12 @@ def map_message(
 
     ``auth_mode`` is the connection's. It adds the ``claude /login`` instruction
     to an HTTP 401 on a subscription run and changes nothing else.
+
+    ``counted`` is the caller's record of what each reply has been counted for,
+    ``message_id -> usage``. Like ``tool_names``, it belongs to one run or turn.
+    The runtime sends one reply as several ``AssistantMessage``s, one per content
+    block, and each repeats the whole reply's usage, so without it a reply of
+    three blocks is counted three times.
     """
     runtime = Runtime.ANTHROPIC_SDK
     name = type(message).__name__
@@ -1114,9 +1157,20 @@ def map_message(
         # run is bounded by guards or by nothing. Verified against
         # claude-agent-sdk 0.2.139: the parser fills AssistantMessage.usage from
         # the API's per-message usage, so these are increments, not totals.
+        #
+        # An increment per *reply*, not per message (2026-12-24): see ``counted``.
+        # A live tool loop on ``claude-sub`` reported 335,733 input tokens where
+        # its distinct replies came to 189,132, and the run total below could not
+        # correct it, because the larger of the two is kept. In 2,952 replies of
+        # Claude Code's own session files, all had an id and all 2,251 that came in
+        # pieces repeated the same input counts.
         interim = getattr(message, "usage", None)
         if isinstance(interim, Mapping):
-            events.append(UsageEvent(usage=token_usage(interim), scope=UsageScope.DELTA))
+            usage = _not_yet_counted(
+                token_usage(interim), getattr(message, "message_id", None), counted
+            )
+            if usage is not None:
+                events.append(UsageEvent(usage=usage, scope=UsageScope.DELTA))
         return events
 
     if name == "StreamEvent":
@@ -2207,6 +2261,7 @@ class AnthropicSessionHandle:
         # result inside one exchange, and a table that outlived the turn would
         # only accumulate.
         tool_names: dict[str, str] = {}
+        counted: dict[str, TokenUsage] = {}  # message_id -> usage, the same way
         # Whether the turn reached the runtime, and whether the runtime said it
         # was over. Between the two, a failure leaves a vendor turn running.
         asked = False
@@ -2227,6 +2282,7 @@ class AnthropicSessionHandle:
                     schema=self._request.schema,
                     schema_name=self._request.schema_name,
                     auth_mode=self._request.connection.auth_mode,
+                    counted=counted,
                 ):
                     items.put(event)
         except BaseException as exc:
@@ -3048,6 +3104,7 @@ class AnthropicAdapter(Adapter):
         # produced it. Owned by the run, not the adapter, so concurrent runs
         # cannot cross-contaminate each other's correlations.
         tool_names: dict[str, str] = {}
+        counted: dict[str, TokenUsage] = {}  # message_id -> usage, the same way
         # This run's cancel state, loop and client -- the same rule as
         # ``tool_names``, learned the hard way (2026-09-24): they lived on the
         # adapter, and one run's teardown interrupted another run's client.
@@ -3081,6 +3138,7 @@ class AnthropicAdapter(Adapter):
                         schema=request.schema,
                         schema_name=request.schema_name,
                         auth_mode=request.connection.auth_mode,
+                        counted=counted,
                     ):
                         items.put(event)
             finally:
