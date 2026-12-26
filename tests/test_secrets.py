@@ -237,6 +237,77 @@ def test_a_higher_file_version_reads_but_refuses_writes(secrets):
         secrets.set("two", KEY)
 
 
+def _opening_fails(monkeypatch, path, *, times: int, error: OSError):
+    """Make the first ``times`` opens of ``path`` fail, as a file briefly held by
+    another program does on Windows."""
+    from pathlib import Path
+
+    real, left = Path.open, [times]
+
+    def flaky(self, *args, **kwargs):
+        if self == path and left[0]:
+            left[0] -= 1
+            raise error
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", flaky)
+
+
+@pytest.mark.parametrize("failures", [1, 2, 3])
+@pytest.mark.parametrize("change", ["set", "remove", "rename"])
+def test_a_read_that_fails_during_a_change_never_costs_the_other_keys(
+    secrets, monkeypatch, change, failures
+):
+    """2026-12-26. One failed read was "no secrets", and the write that followed
+    replaced the file with the new entry alone. Whichever read fails, the change
+    either happens in full or is refused with the file as it was."""
+    secrets.set("first", KEY)
+    secrets.set("second", OTHER_KEY)
+    before = secrets.path.read_bytes()
+
+    with monkeypatch.context() as patch:
+        _opening_fails(patch, secrets.path, times=failures, error=PermissionError(13, "in use"))
+        with pytest.raises(ConfigError) as refused:
+            if change == "set":
+                secrets.set("third", "sk-made-up-third-key-000")
+            elif change == "remove":
+                secrets.remove("second")
+            else:
+                secrets.rename("second", "renamed")
+
+    assert secrets.path.read_bytes() == before
+    assert not isinstance(refused.value, NoSuchSecret), "the entry is there; the read failed"
+    for value in (KEY, OTHER_KEY, "sk-made-up-third-key-000"):
+        assert value not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'version = 1\nsecrets = "not a table"\n',
+        'version = 1\n[secrets]\nfirst = "not a table"\n',
+        "version = 1\n[secrets.first\n",
+        "\udcff",
+    ],
+    ids=["secrets-not-a-table", "entry-not-a-table", "not-toml", "not-utf8"],
+)
+def test_a_malformed_file_stops_the_save_and_is_left_alone(secrets, text):
+    secrets.root.mkdir(parents=True, exist_ok=True)
+    secrets.path.write_bytes(text.encode("utf-8", "surrogateescape"))
+    before = secrets.path.read_bytes()
+
+    with pytest.raises(ConfigError):
+        secrets.set("second", KEY)
+
+    assert secrets.path.read_bytes() == before
+
+
+def test_a_missing_file_is_still_a_first_key(secrets):
+    assert not secrets.path.exists()
+    secrets.set("first", KEY)
+    assert secrets.entries() == ("first",)
+
+
 def test_an_unreadable_file_reads_as_no_secrets_and_refuses_writes(secrets):
     secrets.path.parent.mkdir(parents=True, exist_ok=True)
     secrets.path.write_text("this is not = = toml\n", encoding="utf-8")

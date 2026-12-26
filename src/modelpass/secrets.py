@@ -248,6 +248,38 @@ class SecretStore:
         except (tomllib.TOMLDecodeError, OSError):
             return {}
 
+    def _read_to_change(self) -> dict[str, Any]:
+        """The raw file for a write to build on, or :class:`ConfigError`.
+
+        The opposite of :meth:`_read`, and the only read a write may use
+        (2026-12-26). A write replaces the whole file, so "no secrets" has to
+        mean the file is not there. It also used to mean one read had failed --
+        another program holding the file for a moment is enough on Windows --
+        and saving one key then deleted all the others. One read per change, for
+        the same reason: a second could answer differently from the first.
+        """
+        try:
+            with self.path.open("rb") as handle:
+                raw = tomllib.load(handle)
+        except FileNotFoundError:
+            return {}
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+            raise ConfigError(f"{self.path} is not valid TOML: {exc}") from exc
+        except OSError as exc:
+            raise ConfigError(f"cannot read {self.path}: {exc}") from exc
+        reason = self._version_refusal(raw)
+        if reason is not None:
+            raise ConfigError(reason)
+        entries = raw.get("secrets", {})
+        if not isinstance(entries, dict) or not all(
+            isinstance(record, dict) for record in entries.values()
+        ):
+            raise ConfigError(
+                f"{self.path} has something other than a [secrets.<entry>] table "
+                "under 'secrets', and rewriting the file would lose it"
+            )
+        return raw
+
     def unreadable_reason(self) -> str | None:
         """Why this build could not read the file at all, or ``None`` (R10).
 
@@ -291,6 +323,10 @@ class SecretStore:
                 raw = tomllib.load(handle)
         except (tomllib.TOMLDecodeError, OSError) as exc:  # pragma: no cover - raced
             return f"cannot read {self.path}: {exc}"
+        return self._version_refusal(raw)
+
+    def _version_refusal(self, raw: Mapping[str, Any]) -> str | None:
+        """Why a file that reads fine is not this build's to rewrite, or ``None``."""
         version = raw.get("version", SECRETS_VERSION)
         if isinstance(version, bool) or not isinstance(version, int):
             return f"{self.path}: secrets version must be a whole number, got {version!r}"
@@ -408,30 +444,33 @@ class SecretStore:
                 f"secret entry {entry!r} was given an empty value; there is nothing "
                 "to store"
             )
-        table = self._table()
+        raw = self._read_to_change()
+        table = dict(raw.get("secrets", {}))
         existing = table.get(entry)
         record = dict(existing) if isinstance(existing, Mapping) else {}
         record["apiKey"] = api_key
         table[entry] = record
-        self._save(table)
+        self._save(table, raw)
 
     def remove(self, entry: str, *, connections: Iterable[Connection] = ()) -> None:
         """Delete ``entry``, refusing while any connection still references it."""
-        table = self._table()
+        raw = self._read_to_change()
+        table = dict(raw.get("secrets", {}))
         if entry not in table:
             raise NoSuchSecret(entry, str(self.path), tuple(sorted(table)))
         referencing = self.referenced_by(entry, connections)
         if referencing:
             raise SecretStillReferenced(entry, referencing)
         del table[entry]
-        self._save(table)
+        self._save(table, raw)
 
     def rename(self, old: str, new: str) -> None:
         """Move an entry to a new name, value untouched."""
         from .connections import CredentialRef
 
         CredentialRef(CredentialKind.SECRET, new)
-        table = self._table()
+        raw = self._read_to_change()
+        table = dict(raw.get("secrets", {}))
         if old not in table:
             raise NoSuchSecret(old, str(self.path), tuple(sorted(table)))
         if new in table:
@@ -440,7 +479,7 @@ class SecretStore:
                 "another entry name"
             )
         table[new] = table.pop(old)
-        self._save(table)
+        self._save(table, raw)
 
     def forget_for_connection(
         self, connection: Connection, remaining: Iterable[Connection]
@@ -478,13 +517,10 @@ class SecretStore:
         self.remove(entry)
         return f"removed secret entry {entry!r}"
 
-    def _save(self, table: Mapping[str, Any]) -> None:
-        reason = self._write_refusal()
-        if reason is not None:
-            raise ConfigError(reason)
-        raw = self._read()
+    def _save(self, table: Mapping[str, Any], raw: Mapping[str, Any]) -> None:
+        """Write ``table`` back over ``raw``, the file :meth:`_read_to_change` read."""
         document: dict[str, Any] = {}
-        permissions = self._permissions_table_to_write()
+        permissions = self._permissions_table_to_write(raw)
         if permissions:
             document["permissions"] = permissions
         if table:
@@ -512,7 +548,8 @@ class SecretStore:
         body = _toml.dumps(document) if document else ""
         return _HEADER + ("\n" + body if body else "")
 
-    def _permissions_table_to_write(self) -> dict[str, Any]:
+    @staticmethod
+    def _permissions_table_to_write(document: Mapping[str, Any]) -> dict[str, Any]:
         """The ``[permissions]`` note to re-emit, preserving what is recorded.
 
         On Windows :meth:`_write` then overwrites the two ACL keys with what
@@ -523,7 +560,7 @@ class SecretStore:
         the one-time restriction did not outlive the first of them and the
         note went on describing a file that no longer existed.
         """
-        raw = self._read().get("permissions")
+        raw = document.get("permissions")
         if not isinstance(raw, Mapping):
             return {}
         # Unknown keys inside it are carried too, by the same policy the rest of

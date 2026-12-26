@@ -23,6 +23,11 @@ work landed.
   quoted back by the standard library. On every API runtime the key now reads
   `<redacted>` there, and in the message of the vendor exception behind an error.
   The vendor's own request and response objects on that exception are not changed.
+- **One failed read of `secrets.toml` no longer costs the other keys**
+  (2026-12-26). Saving, removing or renaming a key read an unreadable file as "no
+  secrets" and then replaced it. Only a missing file means that now; one that
+  cannot be read, is not TOML, or holds something other than a table per entry
+  stops the change with `ConfigError` and is left as it was.
 - **Tokens on a Claude subscription were counted more than once** (2026-12-24).
   On `anthropic-sdk` one reply arrives as several messages, one per content block,
   and each repeats the whole reply's usage; modelpass added them all. A 12-turn
