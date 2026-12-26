@@ -324,3 +324,113 @@ def test_closing_the_sync_iterator_still_cancels(tmp_path, connection):
     next(stream)
     stream.close()
     assert adapter.cancelled == 1
+
+
+# --- the thread that was waiting for the next event --------------------------------
+#
+# ``__anext__`` waits for the worker's queue on one of the loop's executor threads.
+# Cancelling the awaiting task does not stop that thread, and the worker, told to
+# stop, never puts anything again -- so it waited for ever: one lost thread per
+# cancelled call, ``asyncio.run`` unable to finish, and a pool that eventually had
+# no thread left to run even the teardown (2026-12-26).
+
+
+def _getters_still_waiting() -> int:
+    """Executor threads blocked in ``Queue.get`` right now."""
+    import sys
+
+    found = 0
+    for frame in sys._current_frames().values():
+        names = []
+        while frame is not None:
+            names.append((frame.f_code.co_filename.rsplit("\\", 1)[-1].rsplit("/", 1)[-1],
+                          frame.f_code.co_name))
+            frame = frame.f_back
+        found += ("queue.py", "get") in names and ("thread.py", "_worker") in names
+    return found
+
+
+async def _release_stragglers(adapter) -> None:
+    """Let a failing test end: hand every orphaned waiter something to return."""
+    for held in adapter.queues:
+        for _ in range(8):
+            try:
+                held.put_nowait(None)
+            except Exception:
+                break
+
+
+class _StallsAndRemembers(StallingAdapter):
+    """Stalls every run until that run is cancelled, and keeps each async queue."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.queues: list[Any] = []
+
+    def run(self, request):
+        from modelpass.adapters.base import RunStream
+
+        released = threading.Event()
+
+        def events():
+            yield TextDeltaEvent(text="a")
+            released.wait(self.patience)
+
+        return RunStream(events(), released.set)
+
+    def arun(self, request):
+        stream = super().arun(request)
+        self.queues.append(stream._queue)
+        return stream
+
+
+def test_a_cancelled_call_gives_its_executor_thread_back(tmp_path, connection):
+    adapter = _StallsAndRemembers()
+    bridge, _, _ = bridged(tmp_path, connection, adapter)
+
+    async def go():
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(
+                bridge.aask(connection="claude-sub", message="hi"), 0.5
+            )
+        try:
+            deadline = time.monotonic() + 2
+            while _getters_still_waiting() and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            return _getters_still_waiting()
+        finally:
+            await _release_stragglers(adapter)
+
+    assert run(go()) == 0
+
+
+def test_cancelling_as_many_calls_as_the_pool_has_threads_still_ends(tmp_path, connection):
+    """The teardown needs an executor thread too, so the waiters must be let go
+    *before* it asks for one: here every thread in the pool is a waiter."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    adapter = _StallsAndRemembers()
+    bridge, _, _ = bridged(tmp_path, connection, adapter)
+
+    async def go():
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(3))
+        waiting = 0
+
+        async def one():
+            nonlocal waiting
+            async for event in bridge.achat(connection="claude-sub", message="hi"):
+                if event.type == "text_delta":
+                    waiting += 1
+
+        tasks = [asyncio.create_task(one()) for _ in range(3)]
+        while waiting < 3:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.2)  # each is now blocked waiting for its next event
+        for task in tasks:
+            task.cancel()
+        _, unfinished = await asyncio.wait(tasks, timeout=3)
+        await _release_stragglers(adapter)
+        await asyncio.gather(*tasks, return_exceptions=True)
+        return len(unfinished)
+
+    assert run(go()) == 0

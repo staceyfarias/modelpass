@@ -7,6 +7,10 @@ work landed.
 
 ### Fixed
 
+- **Cancelling an async call on a subscription runtime no longer loses a thread**
+  (2026-12-26). The executor thread waiting for the next event was never woken, so
+  each cancelled `aask`, `achat` or `asend` kept one, `asyncio.run` could not
+  finish, and once the pool held nothing else the cancel itself hung.
 - **Tokens on a Claude subscription were counted more than once** (2026-12-24).
   On `anthropic-sdk` one reply arrives as several messages, one per content block,
   and each repeats the whole reply's usage; modelpass added them all. A 12-turn

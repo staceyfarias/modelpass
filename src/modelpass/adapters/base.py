@@ -1698,6 +1698,9 @@ class _ThreadedRun(AsyncRun):
             return
         self._finished = True
         self._stop.set()
+        # Before anything that needs an executor thread, because every one of
+        # them may be a waiter like this one.
+        self._release_waiter()
         # The graceful half, from the caller's thread rather than the worker's
         # -- the same call the sync face makes when an abandoned iterator is
         # closed. The worker closes the vendor stream itself, in the thread that
@@ -1723,6 +1726,7 @@ class _ThreadedRun(AsyncRun):
         """
         if self._started and not self._finished:
             self._stop.set()
+            self._release_waiter()
             try:
                 self._inner.cancel()
             except Exception:
@@ -1756,6 +1760,24 @@ class _ThreadedRun(AsyncRun):
             except queue.Empty:
                 thread.join(0.05)
         self.joined = not thread.is_alive()
+        # Again, because the drain may have taken what the first one put before
+        # the waiter got to it.
+        self._release_waiter()
+
+    def _release_waiter(self) -> None:
+        """Wake the executor thread a cancelled ``__anext__`` left behind (2026-12-26).
+
+        Cancelling the task that awaits ``to_thread(queue.get)`` does not stop the
+        thread, and once :attr:`_stop` is set the worker puts nothing more -- so
+        the thread waited for ever. Each cancelled call cost the loop's executor
+        one, ``asyncio.run`` could not finish while one was left, and a pool made
+        only of them had none to run :meth:`_drain_and_join` on.
+
+        A full queue has nobody waiting on it. With no waiter the marker is just
+        one more item on a queue nobody will read.
+        """
+        with contextlib.suppress(queue.Full):
+            self._queue.put_nowait(self._DONE)
 
     def _end(self) -> None:
         self._finished = True
