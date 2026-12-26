@@ -139,6 +139,7 @@ from ..types import (
 )
 from ..web import google_evidence, native_web_tools
 from ._mcp_result import ainvoke_handler, flatten_mcp_result, mcp_result_payload
+from ._redact import key_redactor, redacts_key
 from .base import (
     Adapter,
     AsyncInterrupt,
@@ -952,6 +953,7 @@ class GoogleAPIAdapter(Adapter):
             notes=(*receipt.notes, self.no_model_message.format(name=request.connection.name)),
         )
 
+    @redacts_key
     def probe(self, request: RunRequest) -> ModelListProbe | None:
         """``models.list()`` -- token-free, and the only pre-run proof a key is live.
 
@@ -1080,6 +1082,7 @@ class GoogleAPIAdapter(Adapter):
             params["config"] = config
         return params
 
+    @redacts_key
     def run(self, request: RunRequest) -> Iterator[AgentEvent]:
         """One stateless call, plus however many tool rounds the model asks for.
 
@@ -1178,6 +1181,7 @@ class GoogleAPIAdapter(Adapter):
                         TerminalStatus.CANCELLED, "cancelled by caller", self.runtime
                     )
                     return
+                key_redactor(self, request.connection).error(exc)
                 code, after = vendor_error_facts(exc)
                 rejected = document_rejection(self.runtime, request, code, exc)
                 if rejected is not None:
@@ -1263,6 +1267,7 @@ class GoogleAPIAdapter(Adapter):
             # each result is its own item.
             contents.append({"role": "user", "parts": answers})
 
+    @redacts_key
     def arun(self, request: RunRequest) -> AsyncIterator[AgentEvent]:
         """:meth:`run`, on the caller's loop, with the vendor's async surface (R1).
 
@@ -1368,6 +1373,7 @@ class GoogleAPIAdapter(Adapter):
                         TerminalStatus.CANCELLED, "cancelled by caller", self.runtime
                     )
                     return
+                key_redactor(self, request.connection).error(exc)
                 code, after = vendor_error_facts(exc)
                 rejected = document_rejection(self.runtime, request, code, exc)
                 if rejected is not None:

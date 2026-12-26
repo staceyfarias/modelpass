@@ -131,6 +131,7 @@ from ._mcp_result import (
     flatten_mcp_result,
     mcp_result_payload,
 )
+from ._redact import key_redactor, redacts_key
 from .base import (
     Adapter,
     AsyncInterrupt,
@@ -734,6 +735,7 @@ class AnthropicAPIAdapter(Adapter):
             )))
         return receipt
 
+    @redacts_key
     def probe(self, request: RunRequest) -> ModelListProbe | None:
         """``models.list()`` -- token-free, and the only pre-run proof a key is live.
 
@@ -753,6 +755,7 @@ class AnthropicAPIAdapter(Adapter):
                 ids.append(model_id)
         return ModelListProbe(ok=True, models=tuple(ids[:_PROBE_LIMIT]))
 
+    @redacts_key
     def input_modalities(self, request: RunRequest) -> tuple[str, ...] | None:
         """``models.retrieve`` carries ``capabilities`` per model (2026-11-04)."""
         if not request.model:
@@ -920,6 +923,7 @@ class AnthropicAPIAdapter(Adapter):
             }
         return params
 
+    @redacts_key
     def run(self, request: RunRequest) -> Iterator[AgentEvent]:
         """One stateless call, plus however many tool rounds the model asks for.
 
@@ -980,6 +984,7 @@ class AnthropicAPIAdapter(Adapter):
                 if cancel.is_set():
                     yield _bare_terminal(TerminalStatus.CANCELLED, "cancelled by caller")
                     return
+                key_redactor(self, request.connection).error(exc)
                 code, after = vendor_error_facts(exc)
                 rejected = document_rejection(self.runtime, request, code, exc)
                 if rejected is not None:
@@ -1075,6 +1080,7 @@ class AnthropicAPIAdapter(Adapter):
             # parallel, which is a behaviour change nobody asked for.
             messages.append({"role": "user", "content": results})
 
+    @redacts_key
     def arun(self, request: RunRequest) -> AsyncIterator[AgentEvent]:
         """:meth:`run`, on the caller's loop, with the vendor's async client (R1).
 
@@ -1138,6 +1144,7 @@ class AnthropicAPIAdapter(Adapter):
                 if cancel.is_set():
                     yield _bare_terminal(TerminalStatus.CANCELLED, "cancelled by caller")
                     return
+                key_redactor(self, request.connection).error(exc)
                 code, after = vendor_error_facts(exc)
                 rejected = document_rejection(self.runtime, request, code, exc)
                 if rejected is not None:

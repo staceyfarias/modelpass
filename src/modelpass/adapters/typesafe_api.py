@@ -84,6 +84,7 @@ from ..types import (
     UsageEvent,
     UsageScope,
 )
+from ._redact import KeyRedactor, key_redactor, redacts_key
 from .base import Adapter, InFlight, RunCancel, RunRequest, RunStream, SessionHandle, SessionRequest
 
 __all__ = [
@@ -313,15 +314,18 @@ def _retry_after(headers: Mapping[str, str]) -> float | None:
     return seconds if seconds >= 0 else None
 
 
-def _error_detail(body: bytes) -> str:
-    """The vendor's own ``detail``, shortened, or the start of the body."""
+def _error_detail(body: bytes, redact: KeyRedactor) -> str:
+    """The vendor's own ``detail``, shortened, or the start of the body.
+
+    The key goes before the cut, which could otherwise leave half of one.
+    """
     text = body.decode("utf-8", errors="replace")
     with suppress(ValueError):
         parsed = json.loads(text)
         if isinstance(parsed, Mapping) and "detail" in parsed:
             detail = parsed["detail"]
             text = detail if isinstance(detail, str) else json.dumps(detail)
-    return text[:_DETAIL_LIMIT]
+    return redact.text(text)[:_DETAIL_LIMIT]
 
 
 _NO_MODEL = (
@@ -429,6 +433,7 @@ class TypeSafeAPIAdapter(Adapter):
             notes.append(_NO_MODEL.format(name=request.connection.name))
         return replace(receipt, notes=tuple(notes))
 
+    @redacts_key
     def probe(self, request: RunRequest) -> ModelListProbe | None:
         """``GET /v1/models``: token-free, and the only pre-run proof a key is live."""
         connection = request.connection
@@ -446,7 +451,9 @@ class TypeSafeAPIAdapter(Adapter):
             return ModelListProbe(ok=False, detail=f"{type(exc).__name__}: {exc}")
         if response.status != 200:
             return ModelListProbe(
-                ok=False, detail=f"HTTP {response.status}: {_error_detail(response.body)}"
+                ok=False,
+                detail=f"HTTP {response.status}: "
+                + _error_detail(response.body, key_redactor(self, connection)),
             )
         try:
             listed = json.loads(response.body.decode("utf-8")).get("models") or ()
@@ -459,6 +466,7 @@ class TypeSafeAPIAdapter(Adapter):
 
     # --- the run ----------------------------------------------------------------
 
+    @redacts_key
     def run(self, request: RunRequest) -> Iterator[AgentEvent]:
         """One decision call: a usage report, the answers, a terminal.
 
@@ -480,7 +488,10 @@ class TypeSafeAPIAdapter(Adapter):
         cancel = RunCancel()
         self._runs.add(cancel)
         url = self._url(request.connection, _SYSTEM_ONE_PATH)
-        return RunStream(self._call(url, headers, body, decision, cancel), cancel.cancel)
+        redact = key_redactor(self, request.connection)
+        return RunStream(
+            self._call(url, headers, body, decision, cancel, redact), cancel.cancel
+        )
 
     def _call(
         self,
@@ -489,6 +500,7 @@ class TypeSafeAPIAdapter(Adapter):
         body: bytes,
         decision: DecisionRequest,
         cancel: RunCancel,
+        redact: KeyRedactor,
     ) -> Iterator[AgentEvent]:
         if cancel.is_set():
             yield _bare_terminal(TerminalStatus.CANCELLED, "cancelled by caller")
@@ -528,7 +540,7 @@ class TypeSafeAPIAdapter(Adapter):
             yield _bare_terminal(TerminalStatus.ERROR, "the transport returned no response")
             return
         if result.status != 200:
-            yield self._failure(result)
+            yield self._failure(result, redact)
             return
         try:
             payload = json.loads(result.body.decode("utf-8"))
@@ -568,9 +580,9 @@ class TypeSafeAPIAdapter(Adapter):
         yield _bare_terminal(TerminalStatus.OK, None)
 
     @staticmethod
-    def _failure(response: HttpResponse) -> TerminalEvent:
+    def _failure(response: HttpResponse, redact: KeyRedactor) -> TerminalEvent:
         """A non-200 as a terminal, typed off the status code and never the text."""
-        detail = _error_detail(response.body)
+        detail = _error_detail(response.body, redact)
         if response.status == 429:
             return _bare_terminal(
                 TerminalStatus.QUOTA_EXHAUSTED,

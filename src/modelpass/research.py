@@ -20,6 +20,7 @@ from contextlib import suppress
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from .adapters._redact import key_redactor
 from .errors import (
     CapabilityNotSupported,
     InvalidConnection,
@@ -147,6 +148,7 @@ def _client(adapter, connection):
     except SubpassError:
         raise
     except Exception as exc:
+        key_redactor(adapter, connection).error(exc)
         raise VendorRunFailed(
             f"research client could not be constructed ({type(exc).__name__})"
         ) from exc
@@ -241,6 +243,7 @@ def start_research(
         try:
             value = resource.create(**params)
         except Exception as exc:
+            key_redactor(adapter, resolved).error(exc)
             raise VendorRunFailed(
                 f"research submission failed ({type(exc).__name__}); remote submission "
                 "outcome may be unknown. No automatic retry was attempted"
@@ -303,6 +306,7 @@ def get_research(
         else:
             value = resource.get(job.id, timeout=timeout)
     except Exception as exc:
+        key_redactor(plan.adapter, resolved).error(exc)
         raise VendorRunFailed(
             f"research {'cancellation' if cancel else 'retrieval'} failed "
             f"({type(exc).__name__}); remote state is unknown"

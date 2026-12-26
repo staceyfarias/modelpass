@@ -16,6 +16,13 @@ work landed.
   took up to 40 seconds and left the run and its child process alive. A slow
   reader still holds a running answer back at 256 events; a run being stopped is
   not held.
+- **An API key an endpoint repeats is taken out of what modelpass says**
+  (2026-12-26). A gateway that answers `invalid key sk-...` put the key in the
+  terminal's `reason`, a failed probe's receipt, `vendor_event` data and
+  modelpass's own exceptions, and a `typesafe-api` key with a newline in it was
+  quoted back by the standard library. On every API runtime the key now reads
+  `<redacted>` there, and in the message of the vendor exception behind an error.
+  The vendor's own request and response objects on that exception are not changed.
 - **Tokens on a Claude subscription were counted more than once** (2026-12-24).
   On `anthropic-sdk` one reply arrives as several messages, one per content block,
   and each repeats the whole reply's usage; modelpass added them all. A 12-turn

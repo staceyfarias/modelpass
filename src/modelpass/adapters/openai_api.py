@@ -158,6 +158,7 @@ from ..types import (
 )
 from ..web import native_web_tools, openai_evidence
 from ._mcp_result import ainvoke_handler, flatten_mcp_result, mcp_result_payload
+from ._redact import key_redactor, redacts_key
 from .base import (
     Adapter,
     AsyncInterrupt,
@@ -1125,6 +1126,7 @@ class OpenAIAPIAdapter(Adapter):
             f"null. What was tightened: {'; '.join(issues)}",
         )
 
+    @redacts_key
     def probe(self, request: RunRequest) -> ModelListProbe | None:
         """``models.list()`` -- token-free, and the only pre-run proof a key is live.
 
@@ -1240,6 +1242,7 @@ class OpenAIAPIAdapter(Adapter):
             params["prompt_cache_retention"] = retention
         return params
 
+    @redacts_key
     def run(self, request: RunRequest) -> Iterator[AgentEvent]:
         """One stateless call, plus however many tool rounds the model asks for.
 
@@ -1408,6 +1411,7 @@ class OpenAIAPIAdapter(Adapter):
                         TerminalStatus.CANCELLED, "cancelled by caller", self.runtime
                     )
                     return
+                key_redactor(self, request.connection).error(exc)
                 code, after = vendor_error_facts(exc)
                 rejected = document_rejection(self.runtime, request, code, exc)
                 if rejected is not None:
@@ -1502,6 +1506,7 @@ class OpenAIAPIAdapter(Adapter):
                     }
                 )
 
+    @redacts_key
     def arun(self, request: RunRequest) -> AsyncIterator[AgentEvent]:
         """:meth:`run`, on the caller's loop, with the vendor's async client (R1).
 
@@ -1572,6 +1577,7 @@ class OpenAIAPIAdapter(Adapter):
                         TerminalStatus.CANCELLED, "cancelled by caller", self.runtime
                     )
                     return
+                key_redactor(self, request.connection).error(exc)
                 code, after = vendor_error_facts(exc)
                 rejected = document_rejection(self.runtime, request, code, exc)
                 if rejected is not None:

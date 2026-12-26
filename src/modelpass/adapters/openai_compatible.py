@@ -123,6 +123,7 @@ from ..types import (
     VendorEvent,
 )
 from ._mcp_result import ainvoke_handler, flatten_mcp_result
+from ._redact import key_redactor, redacts_key
 from .base import (
     AsyncInterrupt,
     RunCancel,
@@ -754,6 +755,7 @@ class OpenAICompatibleAdapter(OpenAIAPIAdapter):
         )
         return replace(receipt, notes=tuple(notes))
 
+    @redacts_key
     def probe(self, request: RunRequest) -> ModelListProbe | None:
         """``models.list()`` -- token-free, and here it is two answers at once.
 
@@ -876,6 +878,7 @@ class OpenAICompatibleAdapter(OpenAIAPIAdapter):
             params["response_format"] = response_format
         return params
 
+    @redacts_key
     def run(self, request: RunRequest) -> Iterator[AgentEvent]:
         """One stateless call, plus however many tool rounds the model asks for.
 
@@ -968,6 +971,7 @@ class OpenAICompatibleAdapter(OpenAIAPIAdapter):
                         TerminalStatus.CANCELLED, "cancelled by caller", self.runtime
                     )
                     return
+                key_redactor(self, request.connection).error(exc)
                 if request.schema is not None and rejects_response_format(exc):
                     raise StructuredOutputRejected(
                         self.runtime.value,
@@ -1075,6 +1079,7 @@ class OpenAICompatibleAdapter(OpenAIAPIAdapter):
                     {"role": "tool", "tool_call_id": call_id, "content": content}
                 )
 
+    @redacts_key
     def arun(self, request: RunRequest) -> AsyncIterator[AgentEvent]:
         """:meth:`run`, on the caller's loop (R1, ticket 1.13).
 
@@ -1161,6 +1166,7 @@ class OpenAICompatibleAdapter(OpenAIAPIAdapter):
                         TerminalStatus.CANCELLED, "cancelled by caller", self.runtime
                     )
                     return
+                key_redactor(self, request.connection).error(exc)
                 if request.schema is not None and rejects_response_format(exc):
                     raise StructuredOutputRejected(
                         self.runtime.value,

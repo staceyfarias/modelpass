@@ -991,7 +991,8 @@ connection pointing at nothing.
 
 No secret value ever reaches a receipt, the run log, a `to_dict()` or a vendor event; a
 `sha256:` fingerprint of it may, and that is what the receipt's `account` field carries
-on a key-backed connection.
+on a key-backed connection. Where an endpoint repeats the key in an error, modelpass
+quotes the error with `<redacted>` in its place.
 
 ### The rest of the keys, and the compatibility policy
 
