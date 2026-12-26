@@ -1649,6 +1649,9 @@ _SYSTEM_PROMPT_ARG_LIMIT = 8_000
 #: waiting is a queue nobody is draining and a loop thread blocked on it.
 _ABANDON_DRAIN_SECONDS = 15.0
 
+#: How far a stateless run may get ahead of the caller reading it, in events.
+_MAX_UNREAD_EVENTS = 256
+
 #: ``ClaudeAgentOptions`` fields a session owns outright, with the reason each
 #: one is refused rather than silently overridden. All six decide *which
 #: conversation this object is*, and a caller reaching around the constructor to
@@ -3098,8 +3101,12 @@ class AnthropicAdapter(Adapter):
         adapter owns the event loop: a worker thread runs the async iteration and
         posts normalized events to a queue that the returned generator drains.
         """
-        items: queue.Queue[Any] = queue.Queue(maxsize=256)
+        # Unbounded as a queue and bounded by :func:`put`, so that nothing ever
+        # blocks on it that must not.
+        items: queue.Queue[Any] = queue.Queue()
         done = object()
+        # Set once the consumer has gone: nothing will be read any more.
+        abandoned = threading.Event()
         # tool_use_id -> tool name, so a tool_result can name the tool that
         # produced it. Owned by the run, not the adapter, so concurrent runs
         # cannot cross-contaminate each other's correlations.
@@ -3110,6 +3117,26 @@ class AnthropicAdapter(Adapter):
         # adapter, and one run's teardown interrupted another run's client.
         run = _SdkRun()
         self._runs.add(run)
+
+        def put(item: Any) -> None:
+            """Hand one event over, waiting while the consumer is far behind.
+
+            The wait is what keeps a long answer from filling memory ahead of a
+            slow reader, and it holds the SDK's own loop, because that is the
+            thread this runs on. So it must end the moment the run is being
+            stopped: an interrupt or a disconnect is a coroutine on that loop. A
+            full bounded queue could not know, and closing a run with more than
+            its size unread took 40 seconds and left the child process running
+            (2026-12-26). What still arrives after that is the end of one turn,
+            and is kept rather than dropped: the usage is in it.
+            """
+            while (
+                items.qsize() >= _MAX_UNREAD_EVENTS
+                and not run.cancelled
+                and not abandoned.is_set()
+            ):
+                time.sleep(0.01)
+            items.put(item)
 
         async def drive() -> None:
             client, spawn_scrubbed = _planned_client(
@@ -3140,7 +3167,7 @@ class AnthropicAdapter(Adapter):
                         auth_mode=request.connection.auth_mode,
                         counted=counted,
                     ):
-                        items.put(event)
+                        put(event)
             finally:
                 run.detach()
                 with contextlib.suppress(Exception):
@@ -3189,6 +3216,7 @@ class AnthropicAdapter(Adapter):
                 # that delivered its ResultMessage is finishing on its own, and
                 # interrupting it has nothing to stop. An abandoned one is
                 # interrupted so its worker can end.
+                abandoned.set()
                 if not saw_terminal:
                     run.cancel()
                 thread.join(timeout=10)
