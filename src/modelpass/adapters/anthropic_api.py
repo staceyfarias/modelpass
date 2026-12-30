@@ -100,7 +100,12 @@ from ..preflight import (
     cache_floor_tokens,
     resolve_credential,
 )
-from ..prompt_cache import LONGEST_CACHE_TTL, MAX_CACHE_BREAKPOINTS, cache_rules
+from ..prompt_cache import (
+    CLAUDE_CACHE_WRITE_FIELDS,
+    LONGEST_CACHE_TTL,
+    MAX_CACHE_BREAKPOINTS,
+    cache_rules,
+)
 from ..retry import vendor_error_facts
 from ..runtimes import Runtime
 from ..sampling_rules import plan_sampling
@@ -123,6 +128,7 @@ from ..types import (
     UsageEvent,
     UsageScope,
     VendorEvent,
+    write_split,
 )
 from ..web import anthropic_evidence, native_web_tools
 from ._mcp_result import (
@@ -192,8 +198,8 @@ _NOT_CACHEABLE = frozenset({"thinking", "redacted_thinking"})
 def token_usage(usage: Any) -> TokenUsage:
     """Normalize the SDK's ``Usage`` onto modelpass tokens.
 
-    **Deliberately the same four assignments as
-    :func:`modelpass.adapters.anthropic.token_usage`**, against the same four
+    **Deliberately the same assignments as
+    :func:`modelpass.adapters.anthropic.token_usage`**, against the same
     wire names, because the two runtimes report the same fields and a consumer
     reading ``cache_write_tokens`` must not have to know which one produced the
     number. The difference is only in what arrives: the Agent SDK hands over a
@@ -214,6 +220,12 @@ def token_usage(usage: Any) -> TokenUsage:
         output_tokens=count("output_tokens"),
         cached_input_tokens=count("cache_read_input_tokens"),
         cache_write_tokens=count("cache_creation_input_tokens"),
+        cache_writes_by_ttl=write_split(
+            usage.get("cache_creation")
+            if isinstance(usage, Mapping)
+            else getattr(usage, "cache_creation", None),
+            CLAUDE_CACHE_WRITE_FIELDS,
+        ),
     )
 
 

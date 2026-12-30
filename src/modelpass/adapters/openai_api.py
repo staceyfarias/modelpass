@@ -155,6 +155,7 @@ from ..types import (
     UsageEvent,
     UsageScope,
     VendorEvent,
+    write_split,
 )
 from ..web import native_web_tools, openai_evidence
 from ._mcp_result import ainvoke_handler, flatten_mcp_result, mcp_result_payload
@@ -250,6 +251,15 @@ def _reported_nested(usage: Any, group: str, key: str) -> int | None:
     return _reported(inner, key) if inner is not None else None
 
 
+#: Minimum lifetime -> the field of ``cache_write_tokens_details`` counting it.
+CACHE_WRITE_FIELDS = {"30m": "ttl_30m_tokens", "12h": "ttl_12h_tokens"}
+
+
+def _inner(source: Any, name: str) -> Any:
+    # A group off a usage object or mapping, or None.
+    return source.get(name) if isinstance(source, Mapping) else getattr(source, name, None)
+
+
 def token_usage(usage: Any) -> TokenUsage:
     """Normalize ``ResponseUsage`` onto modelpass tokens. **The subtraction is the
     point.**
@@ -266,10 +276,13 @@ def token_usage(usage: Any) -> TokenUsage:
 
     Where the other two numbers land:
 
-    * ``cache_write_tokens`` is ``0``, always. OpenAI's prefix cache is automatic
-      and carries no write premium, so there is no wire field and nothing to map;
-      a zero says "this runtime does not report cache writes", which is true,
-      while folding fresh input in there would claim a cost nobody paid.
+    * ``cache_write_tokens`` is ``input_tokens_details.cache_write_tokens`` where
+      the endpoint sends it, and is subtracted from ``input_tokens`` for the same
+      reason (2026-12-30). The vendor's prompt-caching guide gives the arithmetic,
+      read that day: ordinary input is ``input_tokens - cached_tokens -
+      cache_write_tokens``. ``openai`` 2.32.0 does not type the field, so it is
+      read off the response as sent. A model that reports no writes leaves ``0``.
+      ``cache_write_tokens_details`` splits them by minimum lifetime.
     * ``output_tokens_details.reasoning_tokens`` stays **inside**
       ``output_tokens``, untouched -- and is *also* carried on
       ``reasoning_output_tokens`` (2026-09-22), which is a subset field rather
@@ -279,12 +292,17 @@ def token_usage(usage: Any) -> TokenUsage:
       setting actually cost" could not be asked of the run log.
     """
     cached = _nested(usage, "input_tokens_details", "cached_tokens")
+    written = _nested(usage, "input_tokens_details", "cache_write_tokens")
     total_input = _count(usage, "input_tokens")
     return TokenUsage(
-        input_tokens=max(total_input - cached, 0),
+        input_tokens=max(total_input - cached - written, 0),
         output_tokens=_count(usage, "output_tokens"),
         cached_input_tokens=cached,
-        cache_write_tokens=0,
+        cache_write_tokens=written,
+        cache_writes_by_ttl=write_split(
+            _inner(_inner(usage, "input_tokens_details"), "cache_write_tokens_details"),
+            CACHE_WRITE_FIELDS,
+        ),
         reasoning_output_tokens=_reported_nested(
             usage, "output_tokens_details", "reasoning_tokens"
         ),

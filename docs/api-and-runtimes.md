@@ -1292,7 +1292,7 @@ bridge.chat(connection="claude-api", message="...", schema=s)  # native structur
 **What is the same as `anthropic-sdk`, deliberately.** The event vocabulary and
 the token mapping. `cache_read_input_tokens` lands in `cached_input_tokens` and
 `cache_creation_input_tokens` in `cache_write_tokens`, counted *beside*
-`input_tokens` rather than inside it — the same four assignments, asserted side
+`input_tokens` rather than inside it — the same assignments, asserted side
 by side in `tests/test_adapter_anthropic_api.py`, so a consumer's accounting, run
 log and guards do not learn that a run changed runtimes.
 
@@ -1397,8 +1397,9 @@ by section, as `tests/test_adapter_anthropic_api.py`.
   counts `cached_input_tokens` **separately from** `input_tokens`. So the adapter
   **subtracts**, and a call both vendors would describe as "100 prompt tokens, 30
   of them cached" lands on the same `TokenUsage` either way.
-  `cache_write_tokens` is always `0` — OpenAI's prefix cache is automatic and
-  bills no write premium, so there is no number to report.
+  `input_tokens_details.cache_write_tokens` is subtracted the same way and lands in
+  `cache_write_tokens`, `0` on a model that reports no writes (2026-12-30; the
+  arithmetic is the vendor's prompt-caching guide's, not observed live).
   `output_tokens_details.reasoning_tokens` stays folded **inside**
   `output_tokens`, where the vendor already counts it and where Anthropic counts
   thinking output.
@@ -3175,6 +3176,16 @@ If you do your own arithmetic on `TokenUsage`, read this section.
 **modelpass's convention** (`src/modelpass/types.py`): `cached_input_tokens` is
 counted **separately from** `input_tokens`, not inside it. `cache_write_tokens`
 is separate again. `total_tokens` is the sum of all four fields.
+
+**`cache_writes_by_ttl` splits `cache_write_tokens` by lifetime** (2026-12-30), as
+`(lifetime, tokens)` pairs, and an object in `to_dict()`. It is a breakdown, so it is
+in no total. `None` means the vendor reported no split.
+
+| runtime | fields | evidence |
+| --- | --- | --- |
+| `anthropic-sdk` | `usage.cache_creation.ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens` | the live capture of 2026-08-17 in `tests/fixtures/structured_output` |
+| `anthropic-api` | the same two | typed by `anthropic` 2.24.0 as `CacheCreation` |
+| `openai-api` | `input_tokens_details.cache_write_tokens_details.ttl_30m_tokens` / `ttl_12h_tokens` | the vendor's prompt-caching guide, read 2026-12-30; `openai` 2.32.0 does not type them, and no live response has been read |
 
 **`reasoning_output_tokens` is the exception to that sentence, and the exception
 is deliberate** (2026-09-22). It is a **subset of `output_tokens`**, not a fifth

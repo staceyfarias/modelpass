@@ -20,7 +20,7 @@ import hashlib
 import mimetypes
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -1364,6 +1364,20 @@ class TokenUsage:
     #: cannot tell us" into "the model did not think", which is the single
     #: inference this field exists to prevent.
     reasoning_output_tokens: int | None = None
+    #: :attr:`cache_write_tokens` split by the lifetime each part was written at,
+    #: as ``(lifetime, tokens)`` pairs in the vendor's own spelling (2026-12-30):
+    #: ``(("1h", 605), ("5m", 0))``. A breakdown of a number already counted, so
+    #: it is **excluded from** :attr:`total_tokens`.
+    #:
+    #: ``None`` means the vendor reported no split. A lifetime reported as ``0``
+    #: is kept: "nothing at 5 minutes" is a statement the vendor made. Pairs
+    #: rather than a dict so the type stays hashable; :meth:`to_dict` writes an
+    #: object.
+    #:
+    #: * ``anthropic-api`` and ``anthropic-sdk`` report ``5m`` and ``1h``.
+    #: * ``openai-api`` reports ``30m`` and ``12h``, on models that take
+    #:   ``prompt_cache_options``. There each is a *minimum* lifetime.
+    cache_writes_by_ttl: tuple[tuple[str, int], ...] | None = None
 
     @property
     def total_tokens(self) -> int:
@@ -1408,6 +1422,9 @@ class TokenUsage:
             reasoning_output_tokens=_add_optional(
                 self.reasoning_output_tokens, other.reasoning_output_tokens
             ),
+            cache_writes_by_ttl=_merge_splits(
+                self.cache_writes_by_ttl, other.cache_writes_by_ttl, sum
+            ),
         )
 
     def at_least(self, other: TokenUsage) -> TokenUsage:
@@ -1429,12 +1446,46 @@ class TokenUsage:
             reasoning_output_tokens=_max_optional(
                 self.reasoning_output_tokens, other.reasoning_output_tokens
             ),
+            cache_writes_by_ttl=_merge_splits(
+                self.cache_writes_by_ttl, other.cache_writes_by_ttl, max
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
         data = _as_dict(self)
+        if self.cache_writes_by_ttl is not None:
+            data["cache_writes_by_ttl"] = dict(self.cache_writes_by_ttl)
         data["total_tokens"] = self.total_tokens
         return data
+
+
+def _merge_splits(
+    left: tuple[tuple[str, int], ...] | None,
+    right: tuple[tuple[str, int], ...] | None,
+    combine: Callable[[tuple[int, int]], int],
+) -> tuple[tuple[str, int], ...] | None:
+    """Two write splits as one, lifetime by lifetime. ``None`` is *no report*."""
+    if left is None or right is None:
+        return right if left is None else left
+    one, two = dict(left), dict(right)
+    return tuple(
+        (ttl, combine((one.get(ttl, 0), two.get(ttl, 0)))) for ttl in sorted({*one, *two})
+    )
+
+
+def write_split(source: Any, fields: Mapping[str, str]) -> tuple[tuple[str, int], ...] | None:
+    """A vendor's breakdown of cache writes, as ``TokenUsage`` keeps it.
+
+    ``fields`` maps a lifetime to the vendor's name for its count. ``source`` is a
+    mapping or an SDK object. A field that is missing or not a count is left out,
+    and with none left the vendor reported no split.
+    """
+    found = []
+    for ttl, name in sorted(fields.items()):
+        value = source.get(name) if isinstance(source, Mapping) else getattr(source, name, None)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            found.append((ttl, value))
+    return tuple(found) or None
 
 
 def _add_optional(left: int | None, right: int | None) -> int | None:

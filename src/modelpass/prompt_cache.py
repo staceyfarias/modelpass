@@ -68,6 +68,7 @@ from .types import CacheControl, ContentBlock, Message, Role, TextBlock
 
 __all__ = [
     "AUTO",
+    "CLAUDE_CACHE_WRITE_FIELDS",
     "CUSTOM",
     "DEFAULT_CACHE_TIMES",
     "LONGEST_CACHE_TTL",
@@ -158,6 +159,15 @@ PROMPT_CACHE_TTLS: dict[Runtime, tuple[str, ...]] = {
 #: runtime that takes breakpoints has one. It is stated on the wire rather than
 #: left to the vendor, so the default does not move if the vendor's does.
 DEFAULT_CACHE_TIMES: dict[Runtime, str] = {Runtime.ANTHROPIC_API: "5m"}
+
+
+#: Lifetime -> the field of Claude's ``usage.cache_creation`` that counts its
+#: writes. ``anthropic`` 2.24.0 types both (``CacheCreation``), and the capture of
+#: 2026-08-17 in ``tests/fixtures/structured_output`` has them on ``anthropic-sdk``.
+CLAUDE_CACHE_WRITE_FIELDS: dict[str, str] = {
+    "5m": "ephemeral_5m_input_tokens",
+    "1h": "ephemeral_1h_input_tokens",
+}
 
 
 class PromptCacheDisposition(StrEnum):

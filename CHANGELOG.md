@@ -5,7 +5,19 @@ work landed.
 
 ## Unreleased
 
+### Added
+
+- **Cache writes by lifetime** (2026-12-30). `TokenUsage.cache_writes_by_ttl` splits
+  `cache_write_tokens` as the vendor reported it: `5m` and `1h` on both Claude
+  runtimes, `30m` and `12h` on `openai-api`. `None` where the vendor reports no
+  split. It is in no total, and the run log is unchanged.
+
 ### Fixed
+
+- **OpenAI cache writes are counted** (2026-12-30). `openai-api` always reported
+  `cache_write_tokens` as `0` and left the writes inside `input_tokens`. They are now
+  taken out of `input_tokens` and reported. Totals do not change. Read from the
+  vendor's prompt-caching guide, not yet seen on a live call.
 
 - **Cancelling an async call on a subscription runtime no longer loses a thread**
   (2026-12-26). The executor thread waiting for the next event was never woken, so

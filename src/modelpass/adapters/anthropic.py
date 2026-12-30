@@ -155,6 +155,7 @@ from ..programs import (
     claude_desktop_program,
     connection_program,
 )
+from ..prompt_cache import CLAUDE_CACHE_WRITE_FIELDS
 from ..reasoning import OPTION_THINKING, ReasoningPlan, stated_reasoning
 from ..runtimes import Runtime
 from ..schema import build_structured_event
@@ -178,6 +179,7 @@ from ..types import (
     UsageEvent,
     UsageScope,
     VendorEvent,
+    write_split,
 )
 from ..web import sdk_web_permissions, sdk_web_tools
 from ._mcp_result import mcp_result_payload
@@ -883,6 +885,9 @@ def token_usage(usage: Mapping[str, Any] | None) -> TokenUsage:
         cached_input_tokens=count("cache_read_input_tokens"),
         cache_write_tokens=count("cache_creation_input_tokens"),
         reasoning_output_tokens=reported("output_tokens_details", "thinking_tokens"),
+        cache_writes_by_ttl=write_split(
+            usage.get("cache_creation"), CLAUDE_CACHE_WRITE_FIELDS
+        ),
     )
 
 
@@ -911,6 +916,10 @@ def _not_yet_counted(
     thought = more("reasoning_output_tokens")
     if not any(new.values()) and not thought:
         return None
+    told = dict(before.cache_writes_by_ttl or ())
+    split = usage.cache_writes_by_ttl and tuple(
+        (ttl, max(count - told.get(ttl, 0), 0)) for ttl, count in usage.cache_writes_by_ttl
+    )
     counted[message_id] = TokenUsage(
         **{name: getattr(before, name) + new[name] for name in names},
         reasoning_output_tokens=(
@@ -918,8 +927,11 @@ def _not_yet_counted(
             if before.reasoning_output_tokens is None
             else before.reasoning_output_tokens + thought
         ),
+        cache_writes_by_ttl=before.at_least(usage).cache_writes_by_ttl,
     )
-    return TokenUsage(**new, reasoning_output_tokens=thought or None)
+    return TokenUsage(
+        **new, reasoning_output_tokens=thought or None, cache_writes_by_ttl=split
+    )
 
 
 def _terminal_status(
