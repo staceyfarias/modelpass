@@ -122,7 +122,10 @@ from .errors import (
 from .models import codex_home, full_model_id, models_for, short_series
 from .preflight import PreflightPlan, Receipt, plan_launch
 from .prompt_cache import (
+    CUSTOM,
+    NO_CACHE,
     PROMPT_CACHE_MARKER,
+    VENDOR_DEFAULT,
     EffortCacheContinuity,
     PromptCacheDisposition,
     arrange_prompt_cache,
@@ -873,6 +876,44 @@ class Bridge:
         elif reasoning is not None:
             reasoning = getattr(reasoning, "value", reasoning)
         return replace(selected, model=choice.id, reasoning=reasoning)
+
+    def with_prompt_cache(
+        self, connection: str | Connection, value: str | None
+    ) -> Connection:
+        """A connection set to one prompt cache mode or lifetime.
+
+        ``value`` is what ``promptCache`` takes: ``"default"``, ``"custom"``,
+        ``"none"``, or a lifetime the runtime accepts (``"5m"`` and ``"1h"`` on both
+        Claude runtimes). ``"auto"`` asks for the vendor's own lifetime. ``None``
+        states nothing, as a connection without the keys does.
+
+        A mode replaces everything the connection said about caching, except a
+        ``promptCacheTurns`` that still means something beside it. A lifetime
+        changes the lifetime alone, so on a connection in the custom mode your
+        markers keep their meaning.
+
+        The result is built in memory from the one named and **not saved**, like
+        :meth:`with_model`'s: pass it wherever a connection goes. That is how a
+        lifetime is chosen per call. A session reads it once, when it is opened.
+        :class:`~modelpass.errors.InvalidConnection` is raised for a value the
+        runtime cannot meet, as for one in the file.
+        """
+        if isinstance(connection, str) and connection.startswith(_GROUP_PREFIX):
+            raise ValueError("with_prompt_cache requires a connection, not a group")
+        selected = self._resolve(connection)
+        turns = selected.prompt_cache_turns
+        if value is None:
+            return replace(
+                selected, prompt_cache=None, prompt_cache_time=None, prompt_cache_turns=None
+            )
+        if value not in (VENDOR_DEFAULT, CUSTOM, NO_CACHE):
+            mode = CUSTOM if selected.prompt_cache == CUSTOM else VENDOR_DEFAULT
+            return replace(selected, prompt_cache=mode, prompt_cache_time=value)
+        if turns and value != VENDOR_DEFAULT:
+            turns = None
+        return replace(
+            selected, prompt_cache=value, prompt_cache_time=None, prompt_cache_turns=turns
+        )
 
     def _resolve_for_models(self, connection: str | Connection) -> Connection:
         if isinstance(connection, str) and connection.startswith(_GROUP_PREFIX):

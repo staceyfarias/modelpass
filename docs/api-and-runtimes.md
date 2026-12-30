@@ -1001,7 +1001,7 @@ Three states, and they are all distinguishable:
 | nothing | `None` | no plan | **nothing stated.** The default mode applies, which on `anthropic-api` is caching on (§1.9a). This is not "caching off" |
 | `promptCache = "default"` | `"default"` | `"5m"` on `anthropic-api`, otherwise `None` | the default mode, asked for |
 | `promptCache = "custom"` | `"custom"` | `None` | the caller places the breakpoints, at the vendor's own lifetime |
-| `promptCache = "none"` | `"none"` | `None` | caching off. Refused on a runtime that caches on its own (§1.9a) |
+| `promptCache = "none"` | `"none"` | `None` | caching off. Refused on a runtime that caches on its own (§1.9a), except `anthropic-sdk` (§1.9b) |
 | `promptCache = "1h"` | `"1h"` | `"1h"` | the default mode at a named lifetime |
 
 A consumer must read `is None`, not falsiness, for the same reason
@@ -1022,7 +1022,8 @@ that the vendor has no lever.
 
 #### What reaches a wire
 
-Two things. On `openai-api`, a named lifetime is sent as
+Three things. On `anthropic-sdk`, a lifetime or `"none"` goes to Claude Code when it
+is started (§1.9b). On `openai-api`, a named lifetime is sent as
 `prompt_cache_retention`, which is a typed field of that SDK's Responses
 request. `"default"` and `"auto"` send nothing, because the wire has no way to say
 "cache at whatever you normally do" other than by not saying anything.
@@ -1112,8 +1113,7 @@ call:
   system message placed just before that user message, every byte kept and its
   breakpoints removed. `split_messages` joins it after the caller's system text with
   `"\n\n"`. The rest stays the user message.
-* Only text moves. Later messages, sessions and `"none"` are untouched (`"none"` is
-  refused on this runtime anyway).
+* Only text moves. Later messages, sessions and `"none"` are untouched.
 * `Receipt.notes` says `N cache breakpoint(s) honoured by moving the text before them
   into the system prompt: …`. The moved breakpoints are gone from the request, so
   they are not counted in `cache_breakpoints_requested` and do not produce the
@@ -1142,11 +1142,52 @@ arranges those for itself rather than inheriting another runtime's result.
 `promptCacheTurns` and `"custom"` are not refused for the runtime's sake. A connection
 can move to another vendor with them set, and a note says what they did. `"none"` is
 refused where `cache_automatic` is `supported`, because caching there cannot be
-stopped.
+stopped, except on the runtimes in `prompt_cache.CACHE_OFF_RUNTIMES`.
 
 `receipt.cache_breakpoints_requested` counts what the arranged call carries, which
 includes the system breakpoint and excludes the turn's. `Receipt.cache.ttl` is the
 lifetime the connection puts on a breakpoint.
+
+### 1.9b The lifetime on a Claude subscription, and choosing one per call (2026-12-30)
+
+`anthropic-sdk` takes `"5m"`, `"1h"` and `"none"`, in `promptCache` or, for a
+lifetime, `promptCacheTime`. It still takes no breakpoint, so its disposition stays
+`"automatic"`. modelpass passes the choice in the environment Claude Code is started
+with, on a stateless call and on a session alike:
+
+| the connection says | a stateless call | a session |
+| --- | --- | --- |
+| nothing, `"default"` or `"custom"` | nothing is set | `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` |
+| a lifetime | that lifetime | that lifetime |
+| `"auto"` | nothing is set | nothing is set |
+| `"none"` | `DISABLE_PROMPT_CACHING=1` | `DISABLE_PROMPT_CACHING=1` |
+
+* **It is fixed at launch.** A live session cannot change its lifetime, and
+  `Session.send` takes none. Open another session, or resume it by id, on a connection
+  that says otherwise.
+* **An older program.** The lifetime needs Claude Code 2.1.242. Below that nothing is
+  set, `Receipt.cache.ttl` is `None`, and `ttl_detail` says the lifetime was not
+  applied. `"none"` is not version-gated.
+* **Inherited variables.** Claude Code lets `FORCE_PROMPT_CACHING_5M` beat the
+  lifetime, and `DISABLE_PROMPT_CACHING` or `DISABLE_PROMPT_CACHING_<MODEL>` turn the
+  cache off. When a lifetime is stated, the ones that are on, in the process
+  environment or in `options["env"]`, are set to the empty string for that launch and
+  named on the receipt. When none is stated they are left alone, and a session's
+  receipt no longer claims the hour. Variables that an administrator sets in managed
+  settings are applied by Claude Code itself and are not seen here.
+* **`Receipt.cache.off`** is true for `"none"`, and `Receipt.cache.clause` reads
+  `cache: off`.
+
+**`Bridge.with_prompt_cache(connection, value) -> Connection`** returns an unsaved
+connection set to one mode, lifetime or `"auto"`, checked by the same rules as the
+file. A mode clears `promptCacheTime`, and a `promptCacheTurns = true` that would
+contradict it. A lifetime changes the lifetime alone, so a connection in `"custom"`
+stays there. `None` states nothing. A group is refused with `ValueError`.
+
+Evidence, 2026-12-30: Claude Code's environment variable reference and prompt-caching
+page, and the names found in the 2.1.321 program `claude-agent-sdk` 0.2.180 bundles.
+**No live call has been made with a stated lifetime, with `"none"`, or with a blanked
+variable.** No capability cell moved: `ttl_control` already read `supported`.
 
 ---
 

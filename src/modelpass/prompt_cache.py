@@ -68,6 +68,7 @@ from .types import CacheControl, ContentBlock, Message, Role, TextBlock
 
 __all__ = [
     "AUTO",
+    "CACHE_OFF_RUNTIMES",
     "CLAUDE_CACHE_WRITE_FIELDS",
     "CUSTOM",
     "DEFAULT_CACHE_TIMES",
@@ -111,8 +112,9 @@ CUSTOM = "custom"
 #: what the custom mode uses unless told otherwise.
 AUTO = "auto"
 
-#: Caching off. Only a runtime that takes instructions can honour it: one that
-#: caches on its own cannot be stopped, so there this is refused.
+#: Caching off. A runtime that takes breakpoints can honour it, and so can one in
+#: :data:`CACHE_OFF_RUNTIMES`. Any other caches on its own and cannot be stopped, so
+#: there this is refused.
 NO_CACHE = "none"
 
 #: The placeholder a caller writes in a prompt to end a cacheable prefix. It is
@@ -153,7 +155,15 @@ PROMPT_CACHE_TTLS: dict[Runtime, tuple[str, ...]] = {
     # CACHE_AUTOMATIC cell: "Set to `24h` to enable extended prompt caching" is
     # a retention policy for a cache the request never asked to create.
     Runtime.OPENAI_API: ("in-memory", "24h"),
+    # Claude Code, 2026-12-30: ``CLAUDE_CODE_PROMPT_CACHE_TTL`` takes these two and
+    # no other value (its environment variable reference). It is read when the
+    # program starts, so it is one lifetime for a run or a session, never a turn.
+    Runtime.ANTHROPIC_SDK: ("5m", "1h"),
 }
+
+#: The runtimes that cache on their own and still have an off switch. Claude Code
+#: reads ``DISABLE_PROMPT_CACHING`` when it starts.
+CACHE_OFF_RUNTIMES: frozenset[Runtime] = frozenset({Runtime.ANTHROPIC_SDK})
 
 #: The lifetime the default mode puts on a breakpoint when none is stated. Only a
 #: runtime that takes breakpoints has one. It is stated on the wire rather than
@@ -180,9 +190,10 @@ class PromptCacheDisposition(StrEnum):
     #: The runtime takes an instruction. Breakpoints reach the vendor, placed
     #: as the connection's mode says.
     EXPLICIT = "explicit"
-    #: The runtime caches on its own and offers the caller no lever. The request
-    #: was already satisfied before it was made. A caller reading this knows its
-    #: breakpoints, if it has any, are decoration here.
+    #: The runtime caches on its own. The request was already satisfied before it
+    #: was made. A caller reading this knows its breakpoints, if it has any, are
+    #: decoration here; a lifetime may still be its to set
+    #: (:data:`PROMPT_CACHE_TTLS`).
     AUTOMATIC = "automatic"
 
 
@@ -281,6 +292,16 @@ def plan_prompt_cache(
                 f"connection {name!r}: promptCache {NO_CACHE!r} turns caching off, "
                 "so promptCacheTime has nothing to set. Remove one of them"
             )
+        if runtime in CACHE_OFF_RUNTIMES:
+            return PromptCachePlan(
+                requested=value,
+                disposition=disposition,
+                ttl=None,
+                note=(
+                    f"prompt caching off: {runtime.value} caches prompts without being "
+                    "asked, so modelpass tells Claude Code not to when it starts it"
+                ),
+            )
         if disposition is PromptCacheDisposition.AUTOMATIC:
             raise InvalidConnection(
                 f"connection {name!r}: promptCache {NO_CACHE!r} cannot be met on "
@@ -375,6 +396,19 @@ def _note(
             "an instruction, so cache_control breakpoints reach the vendor: the ones "
             "modelpass marks on the system prompt and the repeated turns, and any you "
             "set on a block"
+        )
+    if runtime in CACHE_OFF_RUNTIMES and not custom:
+        # Its own sentence, because here the lifetime is a request to a program
+        # that may be too old to read it. The cache line says whether it landed.
+        return (
+            f"prompt caching requested {_lifetime_words(ttl)}: {runtime.value} caches "
+            "prompts without being asked and takes no breakpoint, so the request was "
+            "already met"
+            + (
+                f". The {ttl} lifetime is passed to Claude Code when it starts"
+                if ttl
+                else ""
+            )
         )
     if ttl:
         return (

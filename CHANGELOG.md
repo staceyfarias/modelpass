@@ -11,6 +11,23 @@ work landed.
   `cache_write_tokens` as the vendor reported it: `5m` and `1h` on both Claude
   runtimes, `30m` and `12h` on `openai-api`. `None` where the vendor reports no
   split. It is in no total, and the run log is unchanged.
+- **A cache lifetime on a Claude subscription** (2026-12-30). `promptCache` and
+  `promptCacheTime` take `"5m"` and `"1h"` on `anthropic-sdk`, and `promptCache =
+  "none"` turns its caching off; all three were refused before. The choice goes to
+  Claude Code when it starts, for single calls and sessions, and beats the hour a
+  session gets otherwise. The receipt says when the program is too old to read it.
+  Not yet driven live.
+- **`Bridge.with_prompt_cache(connection, value)`** (2026-12-30) returns an unsaved
+  connection set to one cache mode or lifetime, so the lifetime can be chosen per call.
+
+### Changed
+
+- **`promptCacheTime = "auto"` on a Claude session pins nothing** (2026-12-30). It
+  means the vendor's own lifetime, but the session was still given 1 hour.
+- **A session's receipt no longer claims a 1-hour cache it will not get**
+  (2026-12-30). Where `FORCE_PROMPT_CACHING_5M` or `DISABLE_PROMPT_CACHING` is set in
+  the environment, `Receipt.cache.ttl` is `None` and `ttl_detail` names the variable.
+  The launch itself is unchanged.
 
 ### Fixed
 

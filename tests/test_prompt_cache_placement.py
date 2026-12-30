@@ -340,10 +340,11 @@ def test_none_counts_what_it_removed():
     )
 
 
-@pytest.mark.parametrize("build", [gpt, subscription])
-def test_none_is_refused_where_caching_cannot_be_stopped(build):
+def test_none_is_refused_where_caching_cannot_be_stopped():
+    """A Claude subscription left this list on 2026-12-30: Claude Code has a switch."""
     with pytest.raises(InvalidConnection, match="offers no way to stop it"):
-        build(prompt_cache="none")
+        gpt(prompt_cache="none")
+    assert connection_cache_plan(subscription(prompt_cache="none")).off
 
 
 # --- 4. every other runtime --------------------------------------------------------
@@ -566,9 +567,8 @@ def test_auto_is_accepted_where_no_lifetime_can_be_named():
     assert subscription(prompt_cache_time="auto").prompt_cache_time == "auto"
 
 
-def test_a_lifetime_is_still_refused_on_a_subscription():
-    with pytest.raises(InvalidConnection, match="accepts only"):
-        subscription(prompt_cache_time="1h")
+def test_a_claude_subscription_takes_a_lifetime():
+    assert connection_cache_plan(subscription(prompt_cache_time="1h")).ttl == "1h"
 
 
 def test_a_lifetime_a_runtime_does_not_take_is_refused():

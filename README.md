@@ -2093,8 +2093,8 @@ caller holding one payload can say.
 
 * **Honoured explicitly** — the runtime takes an instruction, so your
   `cache_control` breakpoints reach the vendor. `anthropic-api` today.
-* **Already satisfied** — the runtime caches without being asked and gives you
-  no way to stop it, which is true of most of them. This is **not an error**.
+* **Already satisfied** — the runtime caches without being asked, which is true of
+  most of them. Only a Claude subscription can be told to stop. This is **not an error**.
   Nothing is sent for it and nothing needs to be.
 * **Refused** — modelpass has not established that this runtime caches prompts,
   so there is nothing to honour and nothing already happening. You get an
@@ -2117,7 +2117,8 @@ mode at that lifetime, the same as `promptCacheTime = "1h"`. Naming both is refu
 **The lifetime is the vendor's word, not modelpass's.** `"auto"` means the
 vendor's own, and is distinguishable from every explicit value. An explicit one
 is checked against what that runtime accepts, read off the SDK installed here —
-`anthropic` types `'5m'`/`'1h'`, `openai` types `'in-memory'`/`'24h'`. There is
+`anthropic` types `'5m'`/`'1h'`, `openai` types `'in-memory'`/`'24h'`. Claude Code
+takes the same two as `anthropic`. There is
 no house vocabulary and no translation between them, because nobody published
 one. A lifetime a runtime does not take is refused when the connection is built,
 not by a 400 halfway through a run.
@@ -2185,8 +2186,32 @@ cacheable length is not cached, and the vendor reports no error for that.
 and the receipt says so, and `"custom"` is accepted, so a connection can move to
 another vendor with them still set. A lifetime is different: it is refused when the
 connection is built if the runtime does not take it, and `"none"` is refused where
-caching cannot be stopped. Subscriptions take `"default"`, `"custom"` and `"auto"`,
-and no named lifetime.
+caching cannot be stopped. A Codex subscription takes `"default"`, `"custom"` and
+`"auto"`, and no named lifetime.
+
+**A Claude subscription takes `"5m"`, `"1h"` and `"none"` too.** modelpass passes the
+choice to Claude Code when it starts the program. With nothing stated a session asks
+for 1 hour and a single call leaves it to Claude Code. A session keeps the lifetime it
+was opened with: to change it, open another one or resume it by id. The lifetime needs
+Claude Code 2.1.242 or later, and the receipt says so when it could not be applied. A
+variable such as `FORCE_PROMPT_CACHING_5M` that would override your choice is blanked
+for that launch, and the receipt names it.
+
+### Choosing a lifetime for one call
+
+`with_prompt_cache` returns a connection set to one mode or lifetime. It is held in
+memory and not saved, so the choice can differ from call to call:
+
+```python
+away = bridge.with_prompt_cache("claude-sub", "1h")   # they may be back in 20 minutes
+here = bridge.with_prompt_cache("claude-sub", "5m")   # they are answering now
+off  = bridge.with_prompt_cache("claude-sub", "none")
+
+answer = bridge.ask(away, "...")
+```
+
+A cache already written keeps the lifetime it was written at. A new choice counts from
+the next write.
 
 ### What is safe to share between threads
 

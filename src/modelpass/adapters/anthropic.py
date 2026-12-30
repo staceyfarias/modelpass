@@ -155,7 +155,7 @@ from ..programs import (
     claude_desktop_program,
     connection_program,
 )
-from ..prompt_cache import CLAUDE_CACHE_WRITE_FIELDS
+from ..prompt_cache import AUTO, CLAUDE_CACHE_WRITE_FIELDS, connection_cache_plan
 from ..reasoning import OPTION_THINKING, ReasoningPlan, stated_reasoning
 from ..runtimes import Runtime
 from ..schema import build_structured_event
@@ -657,6 +657,23 @@ def _contributed_args(request: RunRequest | SessionRequest) -> tuple[str, ...]:
         flag = key if str(key).startswith("-") else f"--{key}"
         args.append(flag if value is None else f"{flag}={value}")
     return tuple(args)
+
+
+def _launch_environments(
+    request: RunRequest | SessionRequest,
+) -> tuple[Mapping[str, Any], ...]:
+    """Everywhere a variable could reach this launch from, beside modelpass itself.
+
+    The live environment, because the SDK merges its options over ``os.environ``
+    whatever view the plan was built from; the plan's; and a caller's
+    ``options["env"]``.
+    """
+    supplied = request.options.get("env")
+    return (
+        dict(os.environ),
+        request.plan.env,
+        supplied if isinstance(supplied, Mapping) else {},
+    )
 
 
 def _explicit_env_additions(plan: PreflightPlan) -> dict[str, str]:
@@ -1638,6 +1655,12 @@ def allowed_tool_patterns(
 #: detected rather than assumed.
 _TTL_ENV = "CLAUDE_CODE_PROMPT_CACHE_TTL"
 
+#: Turns prompt caching off for the whole program, whatever the model.
+_CACHE_OFF_ENV = "DISABLE_PROMPT_CACHING"
+
+#: Forces five minutes over :data:`_TTL_ENV`.
+_FORCE_5M_ENV = "FORCE_PROMPT_CACHING_5M"
+
 #: The TTL both session faces pin (D17). A session is the long-lived prefix
 #: class, so it takes the hour rather than the five minutes Claude Code gives
 #: its own short-lived helpers. The reason for pinning at all is that the
@@ -1732,6 +1755,39 @@ def parse_cli_version(text: str | None) -> tuple[int, ...] | None:
             # where the reading stops rather than where it starts guessing.
             break
     return tuple(numbers) if numbers else None
+
+
+def _switched_on(value: Any) -> bool:
+    """Whether Claude Code reads an on/off variable holding this as on."""
+    return str(value or "").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def cache_env_conflicts(
+    environments: Sequence[Mapping[str, Any]], ttl: str
+) -> tuple[str, ...]:
+    """The variables in these environments that would override a ``ttl`` pin.
+
+    Claude Code lets ``FORCE_PROMPT_CACHING_5M`` beat the pin, and any
+    ``DISABLE_PROMPT_CACHING`` or ``DISABLE_PROMPT_CACHING_<MODEL>`` turns the cache
+    off (its environment variable reference, read 2026-12-30). A per-model one is
+    counted whatever model runs: which model an alias stands for is Claude Code's
+    to know.
+    """
+    return tuple(
+        sorted(
+            {
+                name
+                for environment in environments
+                for name, value in environment.items()
+                if _switched_on(value)
+                and (
+                    name == _CACHE_OFF_ENV
+                    or name.startswith(f"{_CACHE_OFF_ENV}_")
+                    or (name == _FORCE_5M_ENV and ttl != "5m")
+                )
+            }
+        )
+    )
 
 
 def supports_prompt_cache_ttl(version: str | None) -> bool:
@@ -2646,6 +2702,43 @@ class AnthropicAdapter(Adapter):
         super().invalidate_identity_cache()
         self._identity_cache.clear()
 
+    def _cache_env(
+        self, sdk: Any, request: RunRequest | SessionRequest
+    ) -> dict[str, str]:
+        """What this launch tells Claude Code about its prompt cache.
+
+        Three cases (2026-12-30):
+
+        * The connection states a lifetime. It is pinned, for a run as for a
+          session, and beats the hour a session gets otherwise. A variable in the
+          environment that would override it is set to the empty string, which
+          Claude Code reads as unset: the additions are merged over the inherited
+          environment, so a name can be blanked there and not removed.
+        * The connection states ``"none"``. Caching is switched off.
+        * Neither. A session keeps its pinned hour, unless the connection says
+          ``"auto"``, which asks for the vendor's own lifetime. A stateless run
+          gets nothing.
+        """
+        connection = request.connection
+        plan = connection_cache_plan(connection)
+        if plan is not None and plan.off:
+            return {_CACHE_OFF_ENV: "1"}
+        if plan is not None and plan.ttl:
+            if not self._reads_ttl(sdk, request):
+                return {}
+            blanked = cache_env_conflicts(_launch_environments(request), plan.ttl)
+            return {**dict.fromkeys(blanked, ""), _TTL_ENV: plan.ttl}
+        if isinstance(request, SessionRequest) and connection.prompt_cache_time != AUTO:
+            return self._ttl_env(sdk, request)
+        return {}
+
+    def _reads_ttl(self, sdk: Any, request: RunRequest | SessionRequest) -> bool:
+        """Whether the CLI this launch uses is new enough to read :data:`_TTL_ENV`."""
+        binary, _ = self._request_cli(sdk, request)
+        return binary is not None and supports_prompt_cache_ttl(
+            self._cli_version(binary, request.plan.env)
+        )
+
     def _ttl_env(self, sdk: Any, request: SessionRequest) -> dict[str, str]:
         """Pin the session prefix's cache TTL, but only where the CLI reads it.
 
@@ -2656,12 +2749,7 @@ class AnthropicAdapter(Adapter):
         at all, and setting it anyway would leave modelpass reporting a pin the
         runtime never applied.
         """
-        binary, _ = self._request_cli(sdk, request)
-        if binary is None:
-            return {}
-        if not supports_prompt_cache_ttl(self._cli_version(binary, request.plan.env)):
-            return {}
-        return {_TTL_ENV: _SESSION_TTL}
+        return {_TTL_ENV: _SESSION_TTL} if self._reads_ttl(sdk, request) else {}
 
     # --- preflight -------------------------------------------------------------
 
@@ -2913,10 +3001,13 @@ class AnthropicAdapter(Adapter):
           all, so no TTL is reported however the call was made. Reporting a pin
           the runtime silently ignores is the exact failure the version gate
           exists to prevent, and the receipt must not reintroduce it.
+        * A connection that states a lifetime gets it on either kind of call, and
+          the line says so, or says it was not applied (2026-12-30).
         """
         session = isinstance(request, SessionRequest)
         floor, floor_source = cache_floor_tokens(request.model)
         ttl, ttl_detail = self._ttl_disclosure(request, session=session)
+        plan = connection_cache_plan(request.connection)
         return CacheEligibility(
             system_prompt_chars=request.system_prompt_chars,
             floor_tokens=floor,
@@ -2925,6 +3016,7 @@ class AnthropicAdapter(Adapter):
             preset_prefix=session and request.appends_system_prompt,
             ttl=ttl,
             ttl_detail=ttl_detail,
+            off=bool(plan and plan.off),
         )
 
     def _ttl_disclosure(
@@ -2937,6 +3029,12 @@ class AnthropicAdapter(Adapter):
         already said so in a way that matters more, and adding a line about
         cache lifetimes underneath it would be noise on top of a real problem.
         """
+        plan = connection_cache_plan(request.connection)
+        if plan is not None and plan.off:
+            return None, (
+                "prompt caching is off for this call: modelpass starts Claude Code with "
+                f"{_CACHE_OFF_ENV} set, so every input token is priced in full"
+            )
         if not self.is_available():
             return None, ""
         try:
@@ -2945,6 +3043,7 @@ class AnthropicAdapter(Adapter):
             return None, ""
         if binary is None:
             return None, ""
+        stated = plan.ttl if plan is not None else None
         version = self._cli_version(binary, request.plan.env)
         if not supports_prompt_cache_ttl(version):
             named = version or "an unreadable version"
@@ -2954,6 +3053,36 @@ class AnthropicAdapter(Adapter):
                 f"Claude Code {wanted} or later and this build reports {named}, so "
                 "modelpass sets nothing rather than setting a variable that would be "
                 "silently ignored"
+                + (f". The {stated} this connection asks for was not applied" if stated else "")
+            )
+        if stated:
+            blanked = cache_env_conflicts(_launch_environments(request), stated)
+            return stated, (
+                f"the prefix cache TTL is set to {stated}, as this connection asks"
+                + (
+                    f"; {', '.join(blanked)} in the environment would override it, so "
+                    "modelpass blanks it for this launch"
+                    if blanked
+                    else ""
+                )
+            )
+        if session and request.connection.prompt_cache_time == AUTO:
+            return None, (
+                "the prefix cache TTL is the runtime's own default: this connection "
+                "asks for the vendor's own lifetime, so modelpass pins none"
+            )
+        overriding = (
+            cache_env_conflicts(_launch_environments(request), _SESSION_TTL)
+            if session
+            else ()
+        )
+        if overriding:
+            # The launch is what it always was; only the claim changes. Nothing
+            # was stated, so the variable somebody set is the statement there is.
+            return None, (
+                f"the prefix cache TTL is not {_SESSION_TTL}: {', '.join(overriding)} "
+                "in the environment overrides the pin modelpass sets on a session. "
+                "Name a lifetime on the connection to override that"
             )
         if session:
             return _SESSION_TTL, (
@@ -2982,6 +3111,7 @@ class AnthropicAdapter(Adapter):
         additions = _explicit_env_additions(plan)
         additions[_SKIP_HISTORY_ENV] = "1"
         additions[_DISABLE_AUTO_MEMORY_ENV] = "1"
+        additions.update(self._cache_env(sdk, request))
 
         options_kwargs: dict[str, Any] = {
             **isolation_options(),
@@ -3351,7 +3481,7 @@ class AnthropicAdapter(Adapter):
         additions = _explicit_env_additions(request.plan)
         if not request.persist:
             additions[_SKIP_HISTORY_ENV] = "1"
-        additions.update(self._ttl_env(sdk, request))
+        additions.update(self._cache_env(sdk, request))
         return additions
 
     @staticmethod

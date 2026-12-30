@@ -420,11 +420,11 @@ def test_an_unknown_lifetime_is_refused_and_the_message_lists_the_real_ones():
 
 
 def test_a_runtime_that_takes_no_lifetime_says_so_without_blaming_the_vendor():
-    """``anthropic-sdk`` has a TTL lever (D17) that modelpass drives itself; what
-    it does not have is one this key reaches. The refusal must say the narrow
-    thing."""
+    """The refusal must say the narrow thing: what this key carries, not what the
+    vendor can do. ``anthropic-sdk`` was the example until 2026-12-30, when the key
+    began to reach its TTL lever (``tests/test_cache_lifetime.py``)."""
     with pytest.raises(InvalidConnection) as caught:
-        plan_prompt_cache("1h", Runtime.ANTHROPIC_SDK, name="c")
+        plan_prompt_cache("1h", Runtime.OPENAI_SDK, name="c")
     message = str(caught.value)
     assert "accepts only 'default'" in message
     assert "carries no cache lifetime" in message

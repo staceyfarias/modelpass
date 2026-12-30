@@ -841,6 +841,8 @@ class CacheEligibility:
     #: with :attr:`explicit_breakpoints` non-zero is the case worth shouting
     #: about: the caller asked, and modelpass is flattening the request.
     breakpoints_honoured: bool = False
+    #: Whether this call was told not to cache on a runtime that otherwise does.
+    off: bool = False
 
     @property
     def has_breakpoints(self) -> bool:
@@ -898,6 +900,8 @@ class CacheEligibility:
         :attr:`note` underneath, because a breakpoint below the floor is still
         below the floor; what it stops being is the *headline*.
         """
+        if self.off:
+            return "cache: off"
         if self.has_breakpoints:
             return self.breakpoint_clause
         if not self.has_prefix:
@@ -915,6 +919,8 @@ class CacheEligibility:
         not skimmed every run -- which is why the short :attr:`clause` is what
         goes on the summary line and this is what sits underneath it.
         """
+        if self.off:
+            return self.ttl_detail
         estimate = (
             f"estimated at ~{CHARS_PER_TOKEN} characters per token, which is a "
             "rule of thumb and not a token count -- modelpass does not tokenize"
@@ -1007,6 +1013,7 @@ class CacheEligibility:
             "floor_source": self.floor_source,
             "tools_declared": self.tools_declared,
             "preset_prefix": self.preset_prefix,
+            "off": self.off,
             "ttl": self.ttl,
             "ttl_detail": self.ttl_detail,
             "has_prefix": self.has_prefix,
