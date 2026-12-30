@@ -94,6 +94,7 @@ from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, ClassVar
 
+from .. import cache_status
 from ..capabilities import Capability, Support
 from ..connections import Connection
 from ..errors import (
@@ -1129,6 +1130,7 @@ class GoogleAPIAdapter(Adapter):
                 return
 
             params = self.request_params(request, contents)
+            started_at = cache_status.utc_now()
             usage: Any = None
             finish_reason: Any = None
             blocked: str | None = None
@@ -1192,7 +1194,11 @@ class GoogleAPIAdapter(Adapter):
                 )
                 return
 
-            yield UsageEvent(usage=token_usage(usage), scope=UsageScope.DELTA)
+            yield UsageEvent(
+                usage=token_usage(usage),
+                scope=UsageScope.DELTA,
+                request_started_at=started_at,
+            )
 
             # A stream cut by a cancel can also just *end* (a body delimited by
             # the connection closing), and a cancel can land while the last
@@ -1318,6 +1324,7 @@ class GoogleAPIAdapter(Adapter):
                 return
 
             params = self.request_params(request, contents)
+            started_at = cache_status.utc_now()
             usage: Any = None
             finish_reason: Any = None
             blocked: str | None = None
@@ -1384,7 +1391,11 @@ class GoogleAPIAdapter(Adapter):
                 )
                 return
 
-            yield UsageEvent(usage=token_usage(usage), scope=UsageScope.DELTA)
+            yield UsageEvent(
+                usage=token_usage(usage),
+                scope=UsageScope.DELTA,
+                request_started_at=started_at,
+            )
 
             if cancel.is_set():
                 yield _bare_terminal(

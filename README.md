@@ -2213,6 +2213,46 @@ answer = bridge.ask(away, "...")
 A cache already written keeps the lifetime it was written at. A new choice counts from
 the next write.
 
+### How long the cache has left
+
+Every answer and every session turn says what it did with the cache and when that
+probably goes:
+
+```python
+session = bridge.new_chat(connection="claude-sub", system_prompt=instructions)
+for event in session.send("Hello"):
+    ...
+
+cache = session.cache_status        # also answer.cache_status and terminal.cache_status
+cache.expires_at                    # the fact to build on, in UTC
+cache.remaining()                   # a timedelta
+cache.state().color                 # None, "green", "orange" or "red"
+cache.next_change_at()              # when to look again
+```
+
+| Color | Means |
+| --- | --- |
+| None | Caching is off, or this call used none |
+| Green | Known to be cached, with time to spare |
+| Orange | It may or may not be there |
+| Red | Past its lifetime |
+
+It is an estimate, because no vendor can be asked whether a cache is still there. It
+leans away from green. Green is about time only: a changed model, system prompt or tool
+list misses anyway.
+
+A session carries the status from turn to turn. For separate calls keep the last one
+and combine it with the next:
+
+```python
+status = answer.cache_status
+if status is not None:
+    cache = status.after(cache)
+```
+
+`cache.previous_estimate` then says whether the last green held. The rules are in
+[the contract](docs/api-and-runtimes.md), section 1.9c.
+
 ### What is safe to share between threads
 
 * **One `Bridge` is safe to share** across threads for `chat`, `ask`, `preflight`

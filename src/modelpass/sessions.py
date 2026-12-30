@@ -89,6 +89,7 @@ from .adapters.base import (
     run_canceller,
     threaded_run,
 )
+from .cache_status import CacheStatus
 from .capabilities import Capability, CapabilityRegistry, Support
 from .connections import Guards, QuotaAction
 from .errors import (
@@ -242,6 +243,7 @@ class Session:
         self._closed = False
         self._stopped: str | None = None
         self._turns = 0
+        self._cache_status: CacheStatus | None = None
         #: The effort level this session is currently running at, in the
         #: runtime's own spelling, or ``None`` where none was ever stated. Starts
         #: as the connection's standing level, because that is what the first
@@ -339,6 +341,18 @@ class Session:
         will stop.
         """
         return self._tracker.total
+
+    @property
+    def cache_status(self) -> CacheStatus | None:
+        """What the latest turn left in the prompt cache, and until when.
+
+        An estimate that moves with every turn: each one that uses the cache starts
+        its clock again. ``session.cache_status.remaining()`` is how long this
+        conversation can probably wait. ``None`` before the first turn. A turn that
+        reported no input, such as one cancelled before it was answered, leaves the
+        last status standing.
+        """
+        return self._cache_status
 
     @property
     def closed(self) -> bool:
@@ -516,6 +530,7 @@ class Session:
             tracker=self._tracker,
             deadline=deadline,
             reason_for=self._terminal_reason,
+            previous_cache_status=self._cache_status,
         )
         stream: AsyncIterator[AgentEvent] | None = None
         abandoned = False
@@ -740,6 +755,8 @@ class Session:
             # The ceiling was for the whole session, so the conversation ends
             # with the turn that crossed it.
             self._stopped = fold.session_stopped
+        if stopped.cache_status is not None:
+            self._cache_status = stopped.cache_status
         self._turns += 1
         # The id is read only now, because "the first send creates the session"
         # means the first send that *finishes*. A caller who walked away from the
@@ -819,6 +836,7 @@ class Session:
             tracker=self._tracker,
             deadline=deadline,
             reason_for=self._terminal_reason,
+            previous_cache_status=self._cache_status,
         )
         stream: Iterator[AgentEvent] | None = None
         abandoned = False

@@ -1187,7 +1187,83 @@ stays there. `None` states nothing. A group is refused with `ValueError`.
 Evidence, 2026-12-30: Claude Code's environment variable reference and prompt-caching
 page, and the names found in the 2.1.321 program `claude-agent-sdk` 0.2.180 bundles.
 **No live call has been made with a stated lifetime, with `"none"`, or with a blanked
-variable.** No capability cell moved: `ttl_control` already read `supported`.
+variable.** The live check is
+`test_live_anthropic.py::test_a_stated_lifetime_is_the_one_claude_reports`. No
+capability cell moved: `ttl_control` already read `supported`.
+
+### 1.9c `CacheStatus`: what a call left cached, and until when (2026-12-30)
+
+`TerminalEvent.cache_status`, `Answer.cache_status` and `Session.cache_status` (the
+latest turn) say what a call did with the prompt cache and when that probably goes.
+
+**No vendor offers a lookup.** Everything about the future is worked out from what a
+finished call reported and when its request started. The next call confirms or
+corrects it.
+
+**`expires_at` is the primary fact.** It is `started_at` plus the lifetime, and
+`started_at` is the start of the last request that read or wrote the cache, because
+Claude measures from there and not from the answer. `UsageEvent.request_started_at`
+carries it on the API runtimes and on `anthropic-sdk`, where later requests of a tool
+loop are timed from the tool result before them. Elsewhere the start of the run is
+used, which makes the expiry early.
+
+| `ttl_source` | where the lifetime came from | `ttl_trusted` |
+| --- | --- | --- |
+| `reported` | the vendor's split of this call's writes; the shorter, if it wrote at two | yes |
+| `carried` | an earlier status; this call only read | as that one was |
+| `requested` | nobody reported one, so what modelpass asked for | on an API runtime; not on a subscription |
+| `unknown` | none of these. `expires_at` is `None` | no |
+
+`ttl_as_requested` is `False` when the vendor used another lifetime than was asked
+for, and `ttl_changed` is true when it differs from the previous call's: that is how a
+subscription that falls from 1 hour to 5 minutes on usage credits shows, asked for or
+not.
+
+`cache_status` is `None` when the vendor reported no input, as on a call that failed
+or was cancelled before it was answered. A session then keeps its last status.
+
+**`state(now=None)` is a recommendation for a display**, made on top of `expires_at`
+and leaning away from green. `state().color` is the color.
+
+| state | color | when |
+| --- | --- | --- |
+| `off` | none | caching is turned off, or the call neither read nor wrote. `off_reason` is `turned_off` or `not_used` |
+| `warm` | green | a confirmed read or write, a trusted lifetime, and more than the buffer left |
+| `uncertain` | orange | from the buffer before `expires_at` to the buffer after it; or the lifetime is unknown; or a minimum is running out or has passed |
+| `expired` | red | the buffer after `expires_at` has passed as well |
+
+| lifetime | green until | red from |
+| --- | --- | --- |
+| `5m` | 4:30 | 5:30 |
+| `1h` | 54:00 | 66:00 |
+| `1h`, only asked for on a subscription | 4:30 | 66:00 |
+| `30m`, a minimum | 27:00 | never |
+| unknown, `in-memory` or `24h` | never | never |
+
+* **The buffer** is the larger of 30 seconds and a tenth of the lifetime
+  (`cache_status.STATE_BUFFER_MINIMUM`, `STATE_BUFFER_SHARE`). It is modelpass's
+  judgement and not a vendor's figure.
+* **OpenAI's lifetimes are minimums** (`expiry_is_minimum`), and its guide names no
+  moment by which an entry is gone, so there is no red there. `in-memory` and `24h`
+  are retention policies and give no expiry.
+* **It speaks about time only.** A changed model, system prompt or tool list misses
+  the cache on green as well.
+* **`next_change_at(now=None)`** is when the state next changes by itself, so a display
+  needs one timer and no polling. `None` when it will not.
+
+**`after(previous)`** combines a status with the one before it for the same prompt. A
+session does this itself. For stateless calls modelpass remembers nothing, so keep the
+last status and combine; `to_dict` and `from_dict` keep it between runs. Pass only a
+status from the same connection, model and prompt beginning, which cannot be checked.
+
+It also says how the last estimate turned out. `previous_estimate` is `held` when the
+previous status was `warm` as this call's first request started and that request read
+something, and `expected_hit_got_none` when it read nothing. The second is **not**
+proof of an expiry: a changed prompt looks the same. `None` when the previous status
+had not said `warm`.
+
+`to_dict()` adds `state`, `color`, `off_reason` and `next_change_at` as of the moment
+of serialising, which is `state_at`. `from_dict` ignores them.
 
 ---
 

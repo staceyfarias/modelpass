@@ -38,10 +38,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any
 
+from . import cache_status
 from ._deadline import Deadline
 from .adapters.base import Adapter, RunRequest
+from .cache_status import CacheStatus
 from .connections import Connection, Guards
 from .errors import (
     AdapterFailed,
@@ -52,9 +55,14 @@ from .errors import (
 )
 from .guards import GuardTracker
 from .preflight import Receipt
-from .prompt_cache import observed_effort_continuity
+from .prompt_cache import (
+    CACHE_OFF_RUNTIMES,
+    connection_cache_plan,
+    observed_effort_continuity,
+)
 from .reasoning import reasoning_metric
 from .retry import classify_terminal, rate_limit_named_a_wait, vendor_error_facts
+from .runtimes import API_RUNTIMES
 from .types import (
     AgentEvent,
     FailoverEvent,
@@ -134,6 +142,15 @@ class EventFold:
         #: this is the seam a mid-session mechanism plugs into rather than a
         #: live signal.
         self.effort_changed = False
+        #: The status before this run, where something remembers one. A session does.
+        self.previous_cache_status: CacheStatus | None = None
+        # Three moments, for :meth:`_cache_status`: this run's start, the start of
+        # its last request that touched the cache, and of its first that wrote.
+        self._started_at: datetime = cache_status.utc_now()
+        self._cache_used_at: datetime | None = None
+        self._cache_wrote_at: datetime | None = None
+        # The first request that reported any input: when it started, what it read.
+        self._first_request: tuple[datetime, int] | None = None
 
     # --- what the pump asks -----------------------------------------------------
 
@@ -149,6 +166,7 @@ class EventFold:
         exactly the same terms as the primary: a receipt event always precedes
         any event produced by the connection it describes.
         """
+        self._started_at = cache_status.utc_now()
         return [
             ReceiptEvent(
                 connection=self.connection.name,
@@ -177,6 +195,7 @@ class EventFold:
                 *guard_events,
             ]
             self._observe_usage(event)
+            self._observe_cache(event)
             if self.tracker.stopped:
                 self.stopped = self.terminal(
                     TerminalStatus.GUARD_STOP, self._guard_stop_reason()
@@ -327,7 +346,55 @@ class EventFold:
                 cached_input_tokens=usage.cached_input_tokens,
                 prompt_tokens=usage.prompt_tokens,
             ),
+            cache_status=self._cache_status(usage),
         )
+
+    def _observe_cache(self, event: UsageEvent) -> None:
+        """Note when the cache was last used, from one usage report.
+
+        A ``run_total`` moves nothing the requests themselves have already said: it
+        arrives at the end and is about all of them.
+        """
+        usage = event.usage
+        started = event.request_started_at or self._started_at
+        if self._first_request is None and usage.prompt_tokens:
+            self._first_request = (started, usage.cached_input_tokens)
+        if not usage.cached_input_tokens and not usage.cache_write_tokens:
+            return
+        if event.scope is not UsageScope.RUN_TOTAL or self._cache_used_at is None:
+            self._cache_used_at = started
+        if usage.cache_write_tokens and self._cache_wrote_at is None:
+            self._cache_wrote_at = started
+
+    def _cache_status(self, usage: TokenUsage) -> CacheStatus | None:
+        if self._first_request is None:
+            return None
+        first_at, first_read = self._first_request
+        plan = connection_cache_plan(self.connection)
+        return cache_status.observed_cache_status(
+            read_tokens=usage.cached_input_tokens,
+            written_tokens=usage.cache_write_tokens,
+            writes_by_ttl=usage.cache_writes_by_ttl,
+            requested=self._requested_ttl(),
+            started_at=self._cache_used_at or self._started_at,
+            wrote_at=self._cache_wrote_at,
+            request_trusted=self.connection.runtime in API_RUNTIMES,
+            turned_off=plan is not None and plan.off,
+            first_request_at=first_at,
+            first_read_tokens=first_read,
+        ).after(self.previous_cache_status)
+
+    def _requested_ttl(self) -> str | None:
+        """The lifetime this run really asked for: the receipt's, which claims none
+        that did not land. An adapter with no cache line on its receipt sends what
+        the connection states, except where a program may be too old to take it.
+        """
+        if self.receipt.cache is not None:
+            return self.receipt.cache.ttl
+        if self.connection.runtime in CACHE_OFF_RUNTIMES:
+            return None
+        plan = connection_cache_plan(self.connection)
+        return plan.ttl if plan is not None else None
 
     def timed_out(self) -> TerminalEvent:
         """The terminal for an expired bound, carrying what was spent first.
@@ -422,9 +489,11 @@ class TurnFold(EventFold):
         self,
         *,
         reason_for: Callable[[TerminalEvent], str | None],
+        previous_cache_status: CacheStatus | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
+        self.previous_cache_status = previous_cache_status
         self._reason_for = reason_for
         #: ``usage`` on a turn's terminal is **this turn's**, not the session's.
         #: The terminal is what the run log records, and a ledger whose every

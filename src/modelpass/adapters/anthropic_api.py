@@ -83,6 +83,7 @@ from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
+from .. import cache_status
 from ..capabilities import Capability, Support
 from ..connections import Connection
 from ..errors import (
@@ -979,6 +980,7 @@ class AnthropicAPIAdapter(Adapter):
                 return
 
             params = self.request_params(request, messages)
+            started_at = cache_status.utc_now()
             message = None
             try:
                 with client.messages.stream(**params) as stream:
@@ -1010,6 +1012,7 @@ class AnthropicAPIAdapter(Adapter):
             yield UsageEvent(
                 usage=token_usage(getattr(message, "usage", None)),
                 scope=UsageScope.DELTA,
+                request_started_at=started_at,
             )
 
             # A stream cut by a cancel can also just *end* (a body delimited by
@@ -1143,6 +1146,7 @@ class AnthropicAPIAdapter(Adapter):
                 return
 
             params = self.request_params(request, messages)
+            started_at = cache_status.utc_now()
             message = None
             try:
                 async with scope.entering(client.messages.stream(**params)) as stream:
@@ -1170,6 +1174,7 @@ class AnthropicAPIAdapter(Adapter):
             yield UsageEvent(
                 usage=token_usage(getattr(message, "usage", None)),
                 scope=UsageScope.DELTA,
+                request_started_at=started_at,
             )
 
             if cancel.is_set():

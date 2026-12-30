@@ -84,6 +84,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
+from .. import cache_status
 from ..capabilities import Capability, VerifiedCapabilities, VerifyReport
 from ..connections import Connection, CredentialKind
 from ..errors import (
@@ -929,6 +930,7 @@ class OpenAICompatibleAdapter(OpenAIAPIAdapter):
                 return
 
             params = self.chat_request_params(request, messages)
+            started_at = cache_status.utc_now()
             buffer = _CallBuffer()
             text = ""
             finish_reason: str | None = None
@@ -992,7 +994,11 @@ class OpenAICompatibleAdapter(OpenAIAPIAdapter):
             # would say this run cost nothing, and ``Result.usage is None`` says
             # nobody told us. Those are different claims and only one is true.
             if usage is not None:
-                yield UsageEvent(usage=token_usage(usage), scope=UsageScope.DELTA)
+                yield UsageEvent(
+                    usage=token_usage(usage),
+                    scope=UsageScope.DELTA,
+                    request_started_at=started_at,
+                )
 
             # A stream cut by a cancel can also just *end* (a body delimited by
             # the connection closing), and a cancel can land while the last
@@ -1127,6 +1133,7 @@ class OpenAICompatibleAdapter(OpenAIAPIAdapter):
                 return
 
             params = self.chat_request_params(request, messages)
+            started_at = cache_status.utc_now()
             buffer = _CallBuffer()
             text = ""
             finish_reason: str | None = None
@@ -1184,7 +1191,11 @@ class OpenAICompatibleAdapter(OpenAIAPIAdapter):
                 return
 
             if usage is not None:
-                yield UsageEvent(usage=token_usage(usage), scope=UsageScope.DELTA)
+                yield UsageEvent(
+                    usage=token_usage(usage),
+                    scope=UsageScope.DELTA,
+                    request_started_at=started_at,
+                )
 
             if cancel.is_set():
                 yield _bare_terminal(

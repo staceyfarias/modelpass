@@ -125,9 +125,11 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, MutableMapping, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .. import cache_status
 from .._background import process_options, runtime_loop
 from ..capabilities import Capability
 from ..connections import CredentialKind
@@ -1082,6 +1084,7 @@ def map_message(
     schema_name: str = "",
     auth_mode: AuthMode | None = None,
     counted: MutableMapping[str, TokenUsage] | None = None,
+    request_started_at: datetime | None = None,
 ) -> list[AgentEvent]:
     """Map one SDK message onto zero or more normalized events.
 
@@ -1115,6 +1118,8 @@ def map_message(
     The runtime sends one reply as several ``AssistantMessage``s, one per content
     block, and each repeats the whole reply's usage, so without it a reply of
     three blocks is counted three times.
+
+    ``request_started_at`` goes on that usage. See :class:`_RequestClock`.
     """
     runtime = Runtime.ANTHROPIC_SDK
     name = type(message).__name__
@@ -1199,7 +1204,13 @@ def map_message(
                 token_usage(interim), getattr(message, "message_id", None), counted
             )
             if usage is not None:
-                events.append(UsageEvent(usage=usage, scope=UsageScope.DELTA))
+                events.append(
+                    UsageEvent(
+                        usage=usage,
+                        scope=UsageScope.DELTA,
+                        request_started_at=request_started_at,
+                    )
+                )
         return events
 
     if name == "StreamEvent":
@@ -2177,6 +2188,35 @@ def _iso_from_millis(value: Any) -> str | None:
 _TURN_DONE = object()
 
 
+class _RequestClock:
+    """When the vendor request now being answered started, as near as can be told.
+
+    Claude Code makes the requests and says nothing about when. The first starts
+    when the prompt is handed over. Each later one follows a tool result, which the
+    runtime sends on as a ``UserMessage`` just before it asks again. A reply is
+    several messages, and all of them carry the start of their one request, because
+    only a ``UserMessage`` moves the clock.
+
+    **It may be early and must not be late**, or a cache would be called warm after
+    it is gone. So once a slow reader has made the run wait (:meth:`hold`), messages
+    are read after they were sent and the clock stops moving for that run.
+    """
+
+    def __init__(self) -> None:
+        self._held = False
+        self.started_at = cache_status.utc_now()
+
+    def restart(self) -> None:
+        self.started_at = cache_status.utc_now()
+
+    def saw(self, message: Any) -> None:
+        if not self._held and type(message).__name__ == "UserMessage":
+            self.started_at = cache_status.utc_now()
+
+    def hold(self) -> None:
+        self._held = True
+
+
 class AnthropicSessionHandle:
     """One live ``ClaudeSDKClient``, driven a turn at a time.
 
@@ -2333,6 +2373,7 @@ class AnthropicSessionHandle:
         # only accumulate.
         tool_names: dict[str, str] = {}
         counted: dict[str, TokenUsage] = {}  # message_id -> usage, the same way
+        clock = _RequestClock()
         # Whether the turn reached the runtime, and whether the runtime said it
         # was over. Between the two, a failure leaves a vendor turn running.
         asked = False
@@ -2340,12 +2381,14 @@ class AnthropicSessionHandle:
         try:
             client = await self._ensure_client()
             asked = True
+            clock.restart()
             await client.query(message)
             async for vendor_message in client.receive_response():
                 if type(vendor_message).__name__ == "ResultMessage":
                     result_seen = True
                 assert_expected_auth_mode(vendor_message, self._request.connection.auth_mode)
                 self._remember_session_id(vendor_message)
+                clock.saw(vendor_message)
                 for event in map_message(
                     vendor_message,
                     partial_text=self._partial_text,
@@ -2354,6 +2397,7 @@ class AnthropicSessionHandle:
                     schema_name=self._request.schema_name,
                     auth_mode=self._request.connection.auth_mode,
                     counted=counted,
+                    request_started_at=clock.started_at,
                 ):
                     items.put(event)
         except BaseException as exc:
@@ -3254,6 +3298,7 @@ class AnthropicAdapter(Adapter):
         # cannot cross-contaminate each other's correlations.
         tool_names: dict[str, str] = {}
         counted: dict[str, TokenUsage] = {}  # message_id -> usage, the same way
+        clock = _RequestClock()
         # This run's cancel state, loop and client -- the same rule as
         # ``tool_names``, learned the hard way (2026-09-24): they lived on the
         # adapter, and one run's teardown interrupted another run's client.
@@ -3277,6 +3322,7 @@ class AnthropicAdapter(Adapter):
                 and not run.cancelled
                 and not abandoned.is_set()
             ):
+                clock.hold()
                 time.sleep(0.01)
             items.put(item)
 
@@ -3287,6 +3333,7 @@ class AnthropicAdapter(Adapter):
                 request.plan,
             )
             run.attach(asyncio.get_running_loop(), client)
+            clock.restart()
             try:
                 # The scrub is only needed while the child is being spawned: the
                 # transport snapshots os.environ inside connect().
@@ -3300,6 +3347,7 @@ class AnthropicAdapter(Adapter):
                     await client.query(_one_user_message(prompt))
                 async for message in client.receive_response():
                     assert_expected_auth_mode(message, request.connection.auth_mode)
+                    clock.saw(message)
                     for event in map_message(
                         message,
                         partial_text=partial_text,
@@ -3308,6 +3356,7 @@ class AnthropicAdapter(Adapter):
                         schema_name=request.schema_name,
                         auth_mode=request.connection.auth_mode,
                         counted=counted,
+                        request_started_at=clock.started_at,
                     ):
                         put(event)
             finally:

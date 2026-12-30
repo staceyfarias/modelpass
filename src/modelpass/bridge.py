@@ -91,6 +91,7 @@ from .adapters.base import (
     close_async_run,
     run_canceller,
 )
+from .cache_status import CacheStatus
 from .capabilities import Capability, CapabilityRegistry, Support, runtime_auth_modes
 from .connections import (
     Connection,
@@ -309,6 +310,9 @@ class Answer:
     reasoning_value: str | None = None
     reasoning_echo: str | None = None
     reasoning_metric: str | None = None
+    #: The terminal's :class:`~modelpass.cache_status.CacheStatus`: what this call
+    #: read from and wrote to the prompt cache, and until when that probably lasts.
+    cache_status: CacheStatus | None = None
     sources: tuple[WebSource, ...] | None = None
     citations: tuple[WebCitation, ...] | None = None
     web_presentation: Mapping[str, Any] = field(default_factory=dict)
@@ -427,6 +431,7 @@ class _Collected:
             reasoning_value=terminal.reasoning_value,
             reasoning_echo=terminal.reasoning_echo,
             reasoning_metric=terminal.reasoning_metric,
+            cache_status=terminal.cache_status,
             sources=self._web_values("sources"),
             citations=self._web_values("citations"),
             web_presentation={

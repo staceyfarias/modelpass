@@ -19,6 +19,15 @@ work landed.
   Not yet driven live.
 - **`Bridge.with_prompt_cache(connection, value)`** (2026-12-30) returns an unsaved
   connection set to one cache mode or lifetime, so the lifetime can be chosen per call.
+- **`CacheStatus`: when a cached prompt probably expires** (2026-12-30), on
+  `TerminalEvent.cache_status`, `Answer.cache_status` and `Session.cache_status`. It has
+  the tokens read and written, the lifetime and how it is known, and `expires_at`,
+  counted from the start of the last request. `state()` recommends what to show, with a
+  color: off (none), warm (green), uncertain (orange) or expired (red).
+  `next_change_at()` says when that changes, and `after()` combines two statuses and
+  says whether the last estimate held. An estimate: no vendor offers a lookup.
+- **`UsageEvent.request_started_at`** (2026-12-30), the start of the vendor request a
+  usage report is about, where the adapter knows it.
 
 ### Changed
 

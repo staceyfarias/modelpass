@@ -218,3 +218,39 @@ def test_a_shared_document_is_read_from_cache_on_the_next_call(live_bridge):
     assert second.cached_input_tokens >= 2000, (
         "the second call should read the shared document from the cache"
     )
+
+
+@pytest.mark.parametrize(
+    "lifetime, inherited",
+    [("5m", None), ("1h", None), ("1h", "FORCE_PROMPT_CACHING_5M"), ("none", None)],
+)
+def test_a_stated_lifetime_is_the_one_claude_reports(
+    live_bridge, monkeypatch, lifetime, inherited
+):
+    """(e) The lifetime a connection states is the one the writes come back with.
+
+    Read off Claude's documentation on 2026-12-30 and never driven until this runs:
+    that each lifetime lands, that "none" writes nothing, and that a variable which
+    would override the choice is undone by setting it to the empty string. Each case
+    is one Haiku call with its own document, so none can read another's cache.
+    """
+    if inherited:
+        monkeypatch.setenv(inherited, "1")
+    bridge, connection = live_bridge
+    _require_usable_login(bridge, connection.name)
+    stamp = f"{lifetime} {inherited} {os.urandom(8).hex()}"
+    answer = bridge.ask(
+        bridge.with_prompt_cache(connection.name, lifetime),
+        "Answer in one word: how many visits are allowed in section 5?",
+        system_prompt=f"{stamp}\n{_shared_document()}",
+        model="claude-haiku-5-5",
+    )
+    print("\n", answer.receipt.cache.ttl_detail, "\n", answer.cache_status.to_dict())
+    written = dict(answer.usage.cache_writes_by_ttl or {})
+    if lifetime == "none":
+        assert answer.usage.cache_write_tokens == 0
+        assert answer.usage.cached_input_tokens == 0
+        assert answer.cache_status.off_reason == "turned_off"
+        return
+    assert written.get(lifetime, 0) >= 2000
+    assert answer.cache_status.ttl_as_requested is True

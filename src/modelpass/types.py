@@ -22,10 +22,12 @@ import os
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
+from .cache_status import CacheStatus
 from .runtimes import Runtime
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -301,6 +303,8 @@ def _encode(value: Any) -> Any:
         return {str(k): _encode(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_encode(v) for v in value]
+    if isinstance(value, datetime):
+        return value.isoformat()
     return value
 
 
@@ -1609,6 +1613,10 @@ class UsageEvent(_Event):
     usage: TokenUsage = field(default_factory=TokenUsage)
     cumulative: TokenUsage | None = None
     scope: UsageScope = UsageScope.DELTA
+    #: When the vendor request this report is about started, in UTC, where the
+    #: adapter knows it (2026-12-30). ``None`` where it does not, and on a
+    #: ``run_total``, which is about several. A prompt cache is timed from here.
+    request_started_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1847,6 +1855,11 @@ class TerminalEvent(_Event):
     #: is a gap stated rather than hidden -- the alternative was a field that
     #: quietly reported ``False`` for every run that never changed anything.
     effort_change_cache_preserved: bool | None = None
+    #: What this run did with the prompt cache and until when that probably lasts
+    #: (2026-12-30). An estimate: see :mod:`modelpass.cache_status`. ``None`` when
+    #: the vendor reported no input at all, as on a run that failed before it was
+    #: answered.
+    cache_status: CacheStatus | None = None
 
 
 @dataclass(frozen=True, slots=True)

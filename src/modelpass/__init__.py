@@ -38,6 +38,13 @@ from __future__ import annotations
 
 from .adapters.base import Adapter, RunRequest, SessionHandle, SessionRequest
 from .bridge import Answer, Bridge, ValidationReport, chat, default_bridge
+from .cache_status import (
+    CacheEstimate,
+    CacheOffReason,
+    CacheState,
+    CacheStatus,
+    CacheTtlSource,
+)
 from .capabilities import (
     DEFAULT_REGISTRY,
     STATIC_TABLE,
@@ -240,6 +247,11 @@ __all__ = [
     "Bridge",
     "CacheControl",
     "CacheEligibility",
+    "CacheEstimate",
+    "CacheOffReason",
+    "CacheState",
+    "CacheStatus",
+    "CacheTtlSource",
     "Capability",
     "CapabilityNotSupported",
     "CapabilityRegistry",
